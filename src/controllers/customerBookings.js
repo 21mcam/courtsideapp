@@ -42,6 +42,7 @@ import {
   getAdvancePolicy,
   advanceWindowViolation,
 } from '../lib/advanceWindow.js';
+import { captureOptIn, optInConfigOrDefault } from '../lib/marketingConsent.js';
 import {
   getWaiverConfig,
   findMissingWaiverSignature,
@@ -102,6 +103,10 @@ const createSchema = z.object({
   // signed the current version yet. Recorded in the SAME transaction
   // as the booking row.
   waiver: waiverSignatureSchema.optional(),
+  // "Yes, email me deals & event news" — unchecked by default, never
+  // required. Only `true` does anything (marketing_consents, 038);
+  // false/absent is "no change", NOT a withdrawal.
+  marketing_opt_in: z.boolean().optional(),
   success_url: z.string().url(),
   cancel_url: z.string().url(),
 });
@@ -263,6 +268,7 @@ export async function createCustomerBooking(req, res, next) {
       customer,
       note,
       waiver,
+      marketing_opt_in,
       success_url,
       cancel_url,
     } = parsed.data;
@@ -451,6 +457,19 @@ export async function createCustomerBooking(req, res, next) {
       );
     }
 
+    // 8c. Marketing opt-in — same transaction as the booking (rolls
+    //     back with it), savepointed so it can never fail the booking.
+    //     Recorded at submit, not at payment: the tick is the consent.
+    if (marketing_opt_in === true) {
+      await captureOptIn(db, tenant.id, {
+        email: customer.email,
+        firstName: customerName.first_name,
+        lastName: customerName.last_name,
+        phone: customer.phone,
+        source: 'booking',
+      });
+    }
+
     // 9. Create Checkout Session in mode='payment' on the connected
     //    account. price_data is inline so we don't have to mint a
     //    Stripe Product per offering.
@@ -602,9 +621,13 @@ export async function listPublicOfferings(req, res, next) {
       max_advance_booking_days: 30,
     };
 
+    const optIn = await optInConfigOrDefault(req.db, req.tenant.id);
+
     res.json({
       offerings: result.rows,
       categories: categoriesRes.rows,
+      // Checkout's optional "email me deals" checkbox (038).
+      marketing_opt_in: optIn,
       policy: {
         hold_minutes: HOLD_DURATION_MINUTES,
         customer_reschedule_hours_before:

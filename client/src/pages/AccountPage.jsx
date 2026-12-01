@@ -22,9 +22,71 @@ export default function AccountPage() {
       <PageHeader title="Account" description={`Your login for ${me.tenant.name}.`} />
       <ProfileCard />
       {isMember && <FamilyCard />}
+      {isMember && <EmailUpdatesCard />}
       <PasswordCard />
       {isMember && <CreditsCard />}
     </Page>
+  );
+}
+
+// Marketing email opt-in/out (migration 038). Hidden when the
+// facility doesn't collect sign-ups — unless this person is already on
+// the list, in which case they can still leave it.
+function EmailUpdatesCard() {
+  const [state, setState] = useState(null); // { marketing, marketing_opt_in }
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api('/api/me/marketing')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b) => b && setState(b))
+      .catch(() => {});
+  }, []);
+
+  if (!state) return null;
+  const { marketing, marketing_opt_in: config } = state;
+  if (!config.enabled && !marketing.opted_in) return null;
+
+  async function toggle(next) {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api('/api/me/marketing', {
+        method: 'PUT',
+        body: JSON.stringify({ opted_in: next }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || 'Could not save.');
+      setState(body);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card title="Email updates">
+      <label className="flex min-h-11 cursor-pointer items-start gap-3 text-sm text-slate-700">
+        <input
+          type="checkbox"
+          className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+          checked={marketing.opted_in}
+          disabled={busy || (!config.enabled && !marketing.opted_in)}
+          onChange={(e) => toggle(e.target.checked)}
+        />
+        <span>
+          {config.label}
+          <span className="block text-xs text-slate-500">
+            {marketing.opted_in
+              ? 'You’re on the list. Untick to unsubscribe.'
+              : 'Optional. Booking emails are sent either way.'}
+          </span>
+        </span>
+      </label>
+      {error && <p className="mt-2 text-sm text-rose-600">{error}</p>}
+    </Card>
   );
 }
 

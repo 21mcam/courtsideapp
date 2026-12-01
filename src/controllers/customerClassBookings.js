@@ -33,6 +33,7 @@
 import { z } from 'zod';
 
 import { advanceWindowViolation, getAdvancePolicy } from '../lib/advanceWindow.js';
+import { captureOptIn, optInConfigOrDefault } from '../lib/marketingConsent.js';
 import { getStripe } from '../services/stripe.js';
 import { HOLD_DURATION_MINUTES, splitFullName } from './customerBookings.js';
 import {
@@ -93,6 +94,7 @@ export async function listPublicClasses(req, res, next) {
         spots_remaining: Math.max(0, c.spots_remaining),
       })),
       policy: { hold_minutes: HOLD_DURATION_MINUTES },
+      marketing_opt_in: await optInConfigOrDefault(db, tenant.id),
     });
   } catch (err) {
     next(err);
@@ -109,6 +111,8 @@ const createSchema = z.object({
     email: z.string().email().transform((s) => s.toLowerCase().trim()),
   }),
   waiver: waiverSignatureSchema.optional(),
+  // Optional marketing opt-in; only `true` records consent (038).
+  marketing_opt_in: z.boolean().optional(),
   success_url: z.string().url(),
   cancel_url: z.string().url(),
 });
@@ -119,7 +123,8 @@ export async function createCustomerClassBooking(req, res, next) {
     if (!parsed.success) {
       return res.status(400).json({ error: 'invalid input', details: parsed.error.flatten() });
     }
-    const { class_instance_id, customer, waiver, success_url, cancel_url } = parsed.data;
+    const { class_instance_id, customer, waiver, marketing_opt_in, success_url, cancel_url } =
+      parsed.data;
     const { tenant, db } = req;
     const name = splitFullName(customer.full_name);
 
@@ -263,6 +268,18 @@ export async function createCustomerClassBooking(req, res, next) {
           missingWaiver.waiver_version,
         ],
       );
+    }
+
+    // Marketing opt-in — same transaction, savepointed (never fails
+    // the booking). See createCustomerBooking.
+    if (marketing_opt_in === true) {
+      await captureOptIn(db, tenant.id, {
+        email: customer.email,
+        firstName: name.first_name,
+        lastName: name.last_name,
+        phone: customer.phone,
+        source: 'class_booking',
+      });
     }
 
     // The success page looks the spot up by id + email

@@ -74,6 +74,8 @@ const AdminPolicies = lazy(() => import('./pages/AdminPolicies.jsx'));
 const AdminWaivers = lazy(() => import('./pages/AdminWaivers.jsx'));
 const WalkInSuccessPage = lazy(() => import('./pages/WalkInSuccessPage.jsx'));
 const ManageBookingPage = lazy(() => import('./pages/walkin/ManageBookingPage.jsx'));
+const EmailPreferencesPage = lazy(() => import('./pages/EmailPreferencesPage.jsx'));
+const AdminEmailList = lazy(() => import('./pages/AdminEmailList.jsx'));
 const WalkInClassesPage = lazy(() => import('./pages/walkin/WalkInClassesPage.jsx'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage.jsx'));
 const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage.jsx'));
@@ -136,6 +138,8 @@ function ShellRoutes() {
         <Route path="/forgot" element={<ForgotPasswordPage />} />
         <Route path="/reset" element={<ResetPasswordPage />} />
         <Route path="/support-session" element={<SupportSessionPage />} />
+        {/* Unsubscribe always works (billing-exempt server-side too) */}
+        <Route path="/email-preferences" element={<EmailPreferencesPage />} />
         <Route
           path="/admin/settings/billing"
           element={
@@ -160,6 +164,8 @@ function ShellRoutes() {
       <Route path="/walk-in/success" element={<WalkInSuccessPage />} />
       {/* No-login manage/reschedule via the emailed capability link */}
       <Route path="/walk-in/manage" element={<ManageBookingPage />} />
+      {/* No-login unsubscribe via the emailed link (migration 038) */}
+      <Route path="/email-preferences" element={<EmailPreferencesPage />} />
       {/* Walk-in class/clinic spots (no login) */}
       <Route path="/walk-in/classes" element={<PrivateGate><WalkInClassesPage /></PrivateGate>} />
       {/* Platform console "View as owner" handoff (read-only) */}
@@ -183,6 +189,7 @@ function ShellRoutes() {
           <Route path="/admin/staff" element={<AdminStaff />} />
           <Route path="/admin/packs" element={<AdminPacks />} />
           <Route path="/admin/reports" element={<AdminReports />} />
+          <Route path="/admin/email-list" element={<AdminEmailList />} />
           <Route path="/admin/stripe" element={<AdminStripe />} />
           <Route path="/admin/settings" element={<AdminSettings />} />
           <Route path="/admin/settings/hours" element={<AdminHours />} />

@@ -111,9 +111,15 @@ export function redactEmail(email) {
 // muted footer. Inline styles only — email clients strip <style>
 // blocks, and the CSP-free world of email demands self-containment
 // anyway. Table-based for Outlook compatibility.
-function renderLayout({ tenantName, accent, bodyHtml }) {
+// unsubscribeUrl: set only when the recipient is opted in to the
+// tenant's marketing emails (migration 038) — these are transactional
+// emails, the link just gives every subscriber a way out.
+function renderLayout({ tenantName, accent, bodyHtml, unsubscribeUrl = null }) {
   const hex = accentHex(accent);
   const safeTenant = escapeHtml(tenantName);
+  const unsubscribeHtml = unsubscribeUrl
+    ? `<br>You're on ${safeTenant}'s email list for deals &amp; news. <a href="${escapeHtml(unsubscribeUrl)}" style="color:#94a3b8;">Unsubscribe</a>`
+    : '';
   return `<!doctype html>
 <html>
   <body style="margin:0;padding:0;background-color:#f1f5f9;">
@@ -133,7 +139,7 @@ ${bodyHtml}
             </tr>
             <tr>
               <td style="padding:16px 32px;border-top:1px solid #e2e8f0;color:#94a3b8;font-size:12px;">
-                Sent by ${safeTenant} via Courtside.
+                Sent by ${safeTenant} via Courtside.${unsubscribeHtml}
               </td>
             </tr>
           </table>
@@ -158,6 +164,12 @@ function detailRowsHtml(rows) {
   return `                <table role="presentation" cellpadding="0" cellspacing="0" style="margin:16px 0;font-size:14px;">
 ${tr}
                 </table>`;
+}
+
+function unsubscribeText(tenantName, unsubscribeUrl) {
+  return unsubscribeUrl
+    ? ['', '--', `You're on ${tenantName}'s email list for deals & news. Unsubscribe: ${unsubscribeUrl}`]
+    : [];
 }
 
 function detailRowsText(rows) {
@@ -200,6 +212,7 @@ export function renderBookingConfirmationEmail({
   manageUrl = null,
   customerNote = null,
   participantName = null,
+  unsubscribeUrl = null,
 }) {
   const when = formatInTenantTz(startTime, timezone);
   const payment = paymentLine({ creditCost, amountPaidCents, amountDueCents });
@@ -226,6 +239,7 @@ export function renderBookingConfirmationEmail({
   const html = renderLayout({
     tenantName,
     accent,
+    unsubscribeUrl,
     bodyHtml: `                <p style="margin:0 0 8px;font-size:17px;font-weight:700;">Booking confirmed</p>
                 <p style="margin:0;">${escapeHtml(greeting)} your booking at ${escapeHtml(tenantName)} is confirmed.</p>
 ${detailRowsHtml(rows)}
@@ -246,6 +260,7 @@ ${footerHtml}`,
           'Questions? Reply to this email.',
         ]
       : ['Need to change something? Reply to this email or contact the facility.']),
+    ...unsubscribeText(tenantName, unsubscribeUrl),
   ].join('\n');
   return { subject, html, text };
 }
@@ -316,6 +331,7 @@ export function renderBookingReminderEmail({
   manageUrl = null,
   canReschedule = false,
   participantName = null,
+  unsubscribeUrl = null,
 }) {
   const when = formatInTenantTz(startTime, timezone);
   const rows = [
@@ -338,6 +354,7 @@ export function renderBookingReminderEmail({
   const html = renderLayout({
     tenantName,
     accent,
+    unsubscribeUrl,
     bodyHtml: `                <p style="margin:0 0 8px;font-size:17px;font-weight:700;">See you soon</p>
                 <p style="margin:0;">${escapeHtml(greeting)} this is a reminder of your booking at ${escapeHtml(tenantName)}.</p>
 ${detailRowsHtml(rows)}
@@ -352,6 +369,7 @@ ${manageHtml}                <p style="margin:0;color:#64748b;font-size:13px;">C
     '',
     ...(manageUrl ? [`${linkLabel}:`, manageUrl, ''] : []),
     "Can't make it? Reply to this email or contact the facility.",
+    ...unsubscribeText(tenantName, unsubscribeUrl),
   ].join('\n');
   return { subject, html, text };
 }
@@ -680,10 +698,12 @@ export function sendBookingConfirmation({
   manageUrl = null,
   customerNote = null,
   participantName = null,
+  unsubscribeUrl = null,
 }) {
   const { tenantName, accent, replyTo } = tenantSendFields(tenant);
   const { subject, html, text } = renderBookingConfirmationEmail({
     participantName,
+    unsubscribeUrl,
     tenantName,
     accent,
     timezone: tenant.timezone,
@@ -782,10 +802,12 @@ export function sendBookingReminder({
   manageUrl = null,
   canReschedule = false,
   participantName = null,
+  unsubscribeUrl = null,
 }) {
   const { tenantName, accent, replyTo } = tenantSendFields(tenant);
   const { subject, html, text } = renderBookingReminderEmail({
     participantName,
+    unsubscribeUrl,
     tenantName,
     accent,
     timezone: tenant.timezone,

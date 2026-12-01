@@ -25,6 +25,7 @@ import { formatCents, formatTimeLocal } from '../../format.js';
 import { initAnalytics } from '../../lib/analytics.js';
 import { normalizeFullName } from '../../lib/walkinParams.js';
 import { Badge, Button, Card, Field, Input } from '../../components/ui/index.js';
+import MarketingOptIn from '../../components/MarketingOptIn.jsx';
 import PublicHeader from './PublicHeader.jsx';
 import WaiverSection from './WaiverSection.jsx';
 
@@ -205,6 +206,7 @@ export default function WalkInClassesPage() {
             cls={selected}
             tz={tz}
             holdMinutes={data.policy?.hold_minutes}
+            marketingOptIn={data.marketing_opt_in}
             waiver={waiver}
             onWaiverRefresh={setWaiver}
             onBack={() => setSearchParams({})}
@@ -220,8 +222,18 @@ export default function WalkInClassesPage() {
   );
 }
 
-function ClassCheckout({ cls, tz, holdMinutes, waiver, onWaiverRefresh, onBack, onGone }) {
+function ClassCheckout({
+  cls,
+  tz,
+  holdMinutes,
+  marketingOptIn,
+  waiver,
+  onWaiverRefresh,
+  onBack,
+  onGone,
+}) {
   const [contact, setContact] = useState({ full_name: '', phone: '', email: '' });
+  const [optIn, setOptIn] = useState(false);
   const [waiverForm, setWaiverForm] = useState(EMPTY_WAIVER);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -256,6 +268,7 @@ function ClassCheckout({ cls, tz, holdMinutes, waiver, onWaiverRefresh, onBack, 
         phone: contact.phone.trim(),
         email: contact.email.trim(),
       },
+      ...(optIn && marketingOptIn?.enabled ? { marketing_opt_in: true } : {}),
       ...(waiverRequired
         ? {
             waiver: {
@@ -357,6 +370,7 @@ function ClassCheckout({ cls, tz, holdMinutes, waiver, onWaiverRefresh, onBack, 
               onChange={(f) => setWaiverForm({ ...f, touched: true })}
             />
           )}
+          <MarketingOptIn config={marketingOptIn} checked={optIn} onChange={setOptIn} />
           {error && <p className="text-sm text-rose-600">{error}</p>}
           <Button
             type="submit"

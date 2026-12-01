@@ -313,6 +313,39 @@ exclusively by `apply_credit_change`:
   storage for both "Cage 3 out of service" and "Pause this offering
   until X" admin actions.
 
+### Marketing email consent (migration 038)
+
+- **`marketing_consent`** — explicit opt-in to a tenant's deals & news
+  emails. Table `marketing_consents`, ONE row per `(tenant_id, email)`
+  (email is the only key walk-ins, members and staff entries share).
+  `opted_in` (default false), `opted_in_at`, `opt_in_source`
+  (`booking` | `class_booking` | `signup` | `account` | `admin` |
+  `import`), `consent_text` (the exact wording shown — server-side,
+  never client input), `withdrawn_at` + `withdrawal_source`
+  (`unsubscribe_link` | `account` | `admin` | `provider`). Every flip of
+  `opted_in` is appended to `marketing_consent_events` by trigger
+  (proof survives re-opt-ins). Writes go through
+  `src/lib/marketingConsent.js` only.
+- **Rules:** the box is unchecked by default and never blocks a
+  booking/signup; only `marketing_opt_in: true` does anything; an
+  unticked box is NEVER a withdrawal; a self-serve tick is ignored
+  when the tenant has the box switched off. Consent capture runs in a
+  SAVEPOINT (`safely` / `captureOptIn`) so it can't fail a booking —
+  including while 038 isn't applied live.
+- **`marketing_settings`** — per-tenant row: `opt_in_enabled`,
+  `opt_in_label` (NULL = "Yes, email me deals & event news"), plus the
+  provider-sync config (`sync_provider` = `mailchimp`,
+  `sync_audience_id`, ...). Missing row = defaults.
+- **Unsubscribe** — stateless HMAC link `/email-preferences?token=
+  {consent_id}.{sig}` (`makeUnsubscribeToken`), added to booking
+  confirmation + reminder email footers only for opted-in recipients.
+  GET shows, POST withdraws (scanner-safe). Billing-exempt.
+- **Provider sync** — `src/services/marketingSync.js`, designed but
+  STUBBED (no credentials, not scheduled). Only `opted_in` rows are
+  ever pushed; withdrawals go out as unsubscribes only for contacts
+  previously pushed (`synced_at`). Admin "Email list" CSV export is
+  opted-in only with Mailchimp import headers — the interim path.
+
 ### Payments
 
 - **`stripe_connection`** — the tenant's connected Stripe account ID

@@ -14,6 +14,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 
+import { captureOptIn } from '../lib/marketingConsent.js';
 import { signSupportSession, verifySupportHandoff } from '../lib/supportSession.js';
 import { platformAudit } from '../middleware/platformAuth.js';
 import { sendMemberWelcome } from '../services/email.js';
@@ -38,6 +39,8 @@ const registerMemberSchema = z.object({
   first_name: z.string().trim().min(1).max(100),
   last_name: z.string().trim().min(1).max(100),
   phone: z.string().trim().min(1).max(50).optional(),
+  // Optional, unchecked-by-default marketing opt-in (038).
+  marketing_opt_in: z.boolean().optional(),
 });
 
 const loginSchema = z.object({
@@ -63,7 +66,7 @@ export async function registerMember(req, res, next) {
     if (!parsed.success) {
       return res.status(400).json({ error: 'invalid input', details: parsed.error.flatten() });
     }
-    const { email, password, first_name, last_name, phone } = parsed.data;
+    const { email, password, first_name, last_name, phone, marketing_opt_in } = parsed.data;
 
     const password_hash = await bcrypt.hash(password, BCRYPT_ROUNDS);
 
@@ -93,6 +96,16 @@ export async function registerMember(req, res, next) {
         return res.status(409).json({ error: 'email already registered' });
       }
       throw err;
+    }
+
+    if (marketing_opt_in === true) {
+      await captureOptIn(req.db, req.tenant.id, {
+        email,
+        firstName: first_name,
+        lastName: last_name,
+        phone: phone ?? null,
+        source: 'signup',
+      });
     }
 
     const token = signToken({
