@@ -51,8 +51,11 @@ export function extractSubdomain(hostname, query) {
 //   * /api/auth/*          sign in / password reset
 //   * /api/me              the session probe the client boots with
 //   * /api/admin/billing*  view billing, start checkout, open portal
+//   * /api/customers/marketing/unsubscribe/*
+//                          email opt-out must work even while the
+//                          facility's platform billing is lapsed
 const BILLING_EXEMPT =
-  /^\/api\/(tenant(\/(manifest\.webmanifest|icon\.svg))?$|auth\/|me$|admin\/billing($|\/))/;
+  /^\/api\/(tenant(\/(manifest\.webmanifest|icon\.svg))?$|auth\/|me$|admin\/billing($|\/)|customers\/marketing\/unsubscribe\/)/;
 
 function isBillingExemptPath(req) {
   const path = (req.originalUrl ?? '').split('?')[0];

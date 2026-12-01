@@ -56,6 +56,7 @@ import {
   WAIVER_REQUIRED_CODE,
 } from './waivers.js';
 import { dependentIdSchema, participantName, resolveDependent } from '../lib/dependents.js';
+import { unsubscribeUrlFor } from '../lib/marketingConsent.js';
 
 // Enforce plans.allowed_categories for a member booking. Returns null
 // when the booking may proceed, or { plan_name, category } when the
@@ -410,6 +411,7 @@ export async function createMemberBooking(req, res, next) {
       );
       const contact = contactRes.rows[0];
       if (contact?.email) {
+        const unsubscribeUrl = await unsubscribeUrlFor(db, tenant, contact.email);
         res.on('finish', () => {
           sendBookingConfirmation({
             tenant,
@@ -420,6 +422,7 @@ export async function createMemberBooking(req, res, next) {
             startTime: booking.start_time,
             creditCost: offering.credit_cost,
             participantName: participantName(who.dependent),
+            unsubscribeUrl,
           }).catch((err) =>
             console.error('[email] booking confirmation send failed:', err),
           );

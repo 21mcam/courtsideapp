@@ -19,6 +19,11 @@ import {
   listPublicClasses,
 } from '../controllers/customerClassBookings.js';
 import { getPublicHome } from '../controllers/publicHome.js';
+import {
+  getPublicOptInConfig,
+  getUnsubscribe,
+  postUnsubscribe,
+} from '../controllers/marketing.js';
 import { refuseWhenPrivate } from '../middleware/visibility.js';
 
 const router = express.Router();
@@ -39,5 +44,12 @@ router.post('/bookings/lookup', lookupCustomerBooking);
 // confirmation email. Unknown tokens 404 identically to the lookup.
 router.get('/bookings/manage/:token', getManageBooking);
 router.post('/bookings/manage/:token/reschedule', rescheduleManagedBooking);
+// Marketing opt-in (migration 038): checkbox config for the signup
+// page, and the no-login unsubscribe capability from email footers.
+// Unsubscribe stays open while the facility is private — opting out
+// must always work.
+router.get('/marketing/opt-in', getPublicOptInConfig);
+router.get('/marketing/unsubscribe/:token', getUnsubscribe);
+router.post('/marketing/unsubscribe/:token', postUnsubscribe);
 
 export default router;

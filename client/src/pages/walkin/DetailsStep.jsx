@@ -9,6 +9,7 @@
 
 import { formatCents, formatSlotLocal } from '../../format.js';
 import { Card, Field, Input, Textarea } from '../../components/ui/index.js';
+import MarketingOptIn from '../../components/MarketingOptIn.jsx';
 import WaiverSection from './WaiverSection.jsx';
 
 export const DETAILS_FORM_ID = 'walkin-details-form';
@@ -19,6 +20,7 @@ export default function DetailsStep({
   slotStart,
   contact,
   onContactChange,
+  marketingOptIn, // { enabled, label } from /api/customers/offerings
   waiver, // GET /api/waivers/current body (or null)
   waiverForm,
   onWaiverChange,
@@ -92,6 +94,12 @@ export default function DetailsStep({
             onChange={onWaiverChange}
           />
         )}
+
+        <MarketingOptIn
+          config={marketingOptIn}
+          checked={contact.marketing_opt_in === true}
+          onChange={(v) => onContactChange({ ...contact, marketing_opt_in: v })}
+        />
 
         <div className="space-y-1 text-xs text-slate-500">
           <p>

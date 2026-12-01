@@ -25,6 +25,7 @@ import {
   removeDependent,
   updateDependent,
 } from '../controllers/dependents.js';
+import { getMyMarketing, putMyMarketing } from '../controllers/marketing.js';
 
 const router = express.Router();
 
@@ -44,5 +45,8 @@ router.get('/dependents', listDependents);
 router.post('/dependents', createDependent);
 router.patch('/dependents/:id', updateDependent);
 router.delete('/dependents/:id', removeDependent);
+// Marketing email opt-in/out for the signed-in person (038).
+router.get('/marketing', getMyMarketing);
+router.put('/marketing', putMyMarketing);
 
 export default router;

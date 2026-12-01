@@ -2,11 +2,12 @@
 // POST /api/auth/register-member, which returns a token — so a
 // successful signup logs straight in and lands on the member home.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { Button, Card, Field, Input } from '../components/ui/index.js';
+import MarketingOptIn from '../components/MarketingOptIn.jsx';
 
 export default function RegisterPage() {
   const { tenant, login } = useAuth();
@@ -16,8 +17,17 @@ export default function RegisterPage() {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
+  const [optInConfig, setOptInConfig] = useState(null);
+  const [optIn, setOptIn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+
+  useEffect(() => {
+    api('/api/customers/marketing/opt-in')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b) => b && setOptInConfig(b.marketing_opt_in))
+      .catch(() => {});
+  }, []);
 
   async function submit(e) {
     e.preventDefault();
@@ -32,6 +42,7 @@ export default function RegisterPage() {
           first_name: firstName.trim(),
           last_name: lastName.trim(),
           ...(phone.trim() ? { phone: phone.trim() } : {}),
+          ...(optIn && optInConfig?.enabled ? { marketing_opt_in: true } : {}),
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -102,6 +113,7 @@ export default function RegisterPage() {
                 onChange={(e) => setPassword(e.target.value)}
               />
             </Field>
+            <MarketingOptIn config={optInConfig} checked={optIn} onChange={setOptIn} />
             {error && (
               <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
                 {error}

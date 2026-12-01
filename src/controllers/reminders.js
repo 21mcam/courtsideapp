@@ -36,6 +36,7 @@ import crypto from 'node:crypto';
 import { pool } from '../db/pool.js';
 import { buildManageUrl, sendBookingReminder } from '../services/email.js';
 import { hashManageToken } from './customerBookings.js';
+import { unsubscribeUrlFor } from '../lib/marketingConsent.js';
 
 function addressLine(t) {
   const parts = [
@@ -145,6 +146,7 @@ export async function collectTenantReminders(db, tenant) {
         manageUrl,
         canReschedule,
         participantName: b.participant_name,
+        unsubscribeUrl: await unsubscribeUrlFor(db, tenant, b.email),
       });
     }
   }
@@ -163,6 +165,7 @@ export async function collectTenantReminders(db, tenant) {
         startTime: c.start_time,
         address,
         participantName: c.participant_name,
+        unsubscribeUrl: await unsubscribeUrlFor(db, tenant, c.email),
       });
     }
   }

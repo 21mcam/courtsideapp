@@ -29,6 +29,7 @@ import {
   buildManageUrl,
 } from '../services/email.js';
 import { hashManageToken } from './customerBookings.js';
+import { buildUnsubscribeUrl, optedInConsentId } from '../lib/marketingConsent.js';
 
 export async function handleStripeWebhook(req, res, next) {
   try {
@@ -668,7 +669,8 @@ async function handleCustomerBookingPaid(session, accountId) {
           WHERE o.tenant_id = $1 AND o.id = $2`,
         [tenantIdFromAcct, booking.offering_id, booking.resource_id],
       );
-      return { ...booking, ...(namesRes.rows[0] ?? {}) };
+      const consentId = await optedInConsentId(client, tenantIdFromAcct, booking.customer_email);
+      return { ...booking, ...(namesRes.rows[0] ?? {}), consent_id: consentId };
     },
   );
 
@@ -693,6 +695,9 @@ async function handleCustomerBookingPaid(session, accountId) {
         amountPaidCents: confirmed.amount_paid_cents,
         manageUrl: buildManageUrl(tenantCtx.subdomain, manageToken),
         customerNote: confirmed.customer_note,
+        unsubscribeUrl: confirmed.consent_id
+          ? buildUnsubscribeUrl(tenantCtx.subdomain, tenantIdFromAcct, confirmed.consent_id)
+          : null,
       }).catch((err) =>
         console.error('[email] walk-in booking confirmation send failed:', err),
       );
@@ -752,7 +757,8 @@ async function handleCustomerClassBookingPaid(session, accountId) {
         WHERE ci.tenant_id = $1 AND ci.id = $2`,
       [tenantIdFromAcct, cb.class_instance_id],
     );
-    return { ...cb, ...(details.rows[0] ?? {}) };
+    const consentId = await optedInConsentId(client, tenantIdFromAcct, cb.customer_email);
+    return { ...cb, ...(details.rows[0] ?? {}), consent_id: consentId };
   });
 
   if (!confirmed) {
@@ -778,6 +784,9 @@ async function handleCustomerClassBookingPaid(session, accountId) {
         resourceName: confirmed.resource_name,
         startTime: confirmed.start_time,
         amountPaidCents: confirmed.amount_paid_cents,
+        unsubscribeUrl: confirmed.consent_id
+          ? buildUnsubscribeUrl(tenantCtx.subdomain, tenantIdFromAcct, confirmed.consent_id)
+          : null,
       }).catch((err) =>
         console.error('[email] walk-in class confirmation send failed:', err),
       );

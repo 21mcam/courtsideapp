@@ -14,7 +14,7 @@
 // Fully API-mocked (e2e/mocks.js) against `vite preview` — hermetic.
 
 import { test, expect } from '@playwright/test';
-import { installMocks, PRICE_LABEL } from './mocks.js';
+import { installMocks, MARKETING_OPT_IN, PRICE_LABEL } from './mocks.js';
 
 const ENTRY = '/walk-in?tenant=momentum';
 
@@ -191,4 +191,34 @@ test('no login in the path: guest-only to payment; no gtag without an id', async
   expect(recorded.bookingPosts[0].authorization).toBeNull();
   // ga4_measurement_id is null → zero third-party requests.
   expect(external).toEqual([]);
+});
+
+test('marketing opt-in: unchecked by default, optional, only a tick is sent', async ({ page }) => {
+  const recorded = await installMocks(page);
+  await page.goto(ENTRY);
+  await page.getByTestId('service-row').first().click();
+  await page.getByTestId('slot-button').first().click();
+
+  const box = page.getByTestId('marketing-opt-in');
+  await expect(box).toBeVisible();
+  await expect(box).not.toBeChecked();
+  await expect(box).not.toHaveAttribute('required', /.*/);
+  await expect(page.getByText(MARKETING_OPT_IN.label)).toBeVisible();
+
+  await page.locator('input[autocomplete="name"]').fill('Casey Tester');
+  await page.locator('input[autocomplete="tel"]').fill('7185550123');
+  await page.locator('input[autocomplete="email"]').fill('casey@example.com');
+
+  // Untouched box → the field is absent (never "false" = withdraw).
+  await page.getByTestId('pay-cta').click();
+  await expect(page.getByTestId('stripe-stub')).toBeVisible();
+  expect(recorded.bookingPosts[0].body).not.toHaveProperty('marketing_opt_in');
+
+  // Ticked → true. One tap on the label row.
+  await page.goBack();
+  await page.getByText(MARKETING_OPT_IN.label).click();
+  await expect(page.getByTestId('marketing-opt-in')).toBeChecked();
+  await page.getByTestId('pay-cta').click();
+  await expect(page.getByTestId('stripe-stub')).toBeVisible();
+  expect(recorded.bookingPosts.at(-1).body.marketing_opt_in).toBe(true);
 });
