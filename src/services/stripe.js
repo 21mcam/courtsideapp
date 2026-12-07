@@ -211,6 +211,42 @@ function testFake() {
     // Stripe.webhooks.generateTestHeaderString and the controller
     // verifies through this same code path.
     webhooks: Stripe.webhooks,
+    // Accounts v2 goes through rawRequest (the pinned SDK has no typed
+    // v2.core.accounts). Only the two paths onboarding uses are faked.
+    async rawRequest(method, path, params) {
+      if (method === 'POST' && path === '/v2/core/accounts') {
+        const id = `acct_test_${Math.random().toString(36).slice(2, 10)}`;
+        _fakeAccounts.set(id, {
+          id,
+          type: 'standard',
+          email: params?.contact_email ?? null,
+          country: (params?.identity?.country ?? 'us').toUpperCase(),
+          dashboard: params?.dashboard ?? null,
+          configuration: params?.configuration ?? null,
+          metadata: params?.metadata ?? {},
+          details_submitted: false,
+          charges_enabled: false,
+          payouts_enabled: false,
+        });
+        return { id, object: 'v2.core.account' };
+      }
+      if (method === 'POST' && path === '/v2/core/account_links') {
+        const account = params?.account;
+        const ob = params?.use_case?.account_onboarding;
+        if (!account || !_fakeAccounts.has(account) || !ob?.refresh_url) {
+          const err = new Error('Invalid request for /v2/core/account_links');
+          err.statusCode = 400;
+          throw err;
+        }
+        return {
+          object: 'v2.core.account_link',
+          account,
+          url: `https://stripe.example/onboard/${account}?return=${encodeURIComponent(ob.return_url ?? '')}`,
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+        };
+      }
+      throw new TypeError(`fake stripe: rawRequest ${method} ${path} not faked`);
+    },
     accounts: {
       async create(params) {
         const id = `acct_test_${Math.random().toString(36).slice(2, 10)}`;
