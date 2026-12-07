@@ -405,6 +405,53 @@ export async function updatePlan(req, res, next) {
   }
 }
 
+// Stripe-Version for the /v2 endpoints. Separate from the v1 pin in
+// services/stripe.js: v2 has its own release line and the v1 pin must
+// not move (webhook payload shapes depend on it).
+const STRIPE_V2_API_VERSION = '2026-11-18.endive';
+
+// Stripe-hosted onboarding link. v2 accounts are onboarded through
+// /v2/core/account_links; if Stripe rejects that request shape (e.g. an
+// account created before the v2 switch), fall back to the v1 link,
+// which Stripe still serves for acct_ ids. Returns { url, expires_at }
+// with expires_at in epoch seconds either way.
+async function createOnboardingLink(stripe, { stripe_account_id, return_url, refresh_url }) {
+  try {
+    const link = await stripe.rawRequest(
+      'POST',
+      '/v2/core/account_links',
+      {
+        account: stripe_account_id,
+        use_case: {
+          type: 'account_onboarding',
+          account_onboarding: {
+            configurations: ['merchant'],
+            return_url,
+            refresh_url,
+          },
+        },
+      },
+      { apiVersion: STRIPE_V2_API_VERSION },
+    );
+    const ms = Date.parse(link.expires_at);
+    return {
+      url: link.url,
+      expires_at: Number.isNaN(ms) ? null : Math.floor(ms / 1000),
+    };
+  } catch (err) {
+    if (err?.statusCode !== 400 && err?.statusCode !== 404) throw err;
+    console.warn(
+      `[stripe] v2 account link refused for ${stripe_account_id} (${err.message}); trying v1`,
+    );
+    return stripe.accountLinks.create({
+      account: stripe_account_id,
+      type: 'account_onboarding',
+      return_url,
+      refresh_url,
+    });
+  }
+}
+
 const onboardingSchema = z.object({
   return_url: z.string().url(),
   refresh_url: z.string().url(),
@@ -432,10 +479,14 @@ export async function startOnboarding(req, res, next) {
     if (existing.rows.length > 0) {
       stripe_account_id = existing.rows[0].stripe_account_id;
     } else {
-      // Create a fresh Standard Connect account. Pre-fill business_type
-      // from the tenant — Stripe lets the user override during their
-      // own onboarding form. We DO NOT pass capabilities; Standard
-      // accounts get card_payments + transfers automatically.
+      // Create the facility's connected account with Accounts v2 — Stripe
+      // refuses POST /v1/accounts for new Connect platforms. This is the
+      // v2 spelling of a Standard account: full Stripe dashboard, Stripe
+      // collects its own fees and owns loss liability, and the account
+      // is a "merchant" (accepts card payments via direct charges).
+      // The id is still acct_..., and every v1 call we make afterwards
+      // (accounts.retrieve, the Stripe-Account header, the
+      // `account.updated` webhook) works unchanged on it.
       //
       // The JWT payload deliberately carries only IDs (see signToken in
       // auth.js) — req.user.email does not exist, so look the email up.
@@ -446,37 +497,51 @@ export async function startOnboarding(req, res, next) {
         [tenant.id, req.user.user_id],
       );
       const adminEmail = emailRow.rows[0]?.email;
-      const account = await stripe.accounts.create({
-        type: 'standard',
-        email: adminEmail ?? undefined,
-        country: 'US',
-        metadata: {
-          courtside_tenant_id: tenant.id,
-          courtside_subdomain: tenant.subdomain,
+      // rawRequest: the pinned SDK (v17) has no typed v2.core.accounts.
+      const account = await stripe.rawRequest(
+        'POST',
+        '/v2/core/accounts',
+        {
+          ...(adminEmail ? { contact_email: adminEmail } : {}),
+          display_name: tenant.name,
+          identity: { country: 'us' },
+          dashboard: 'full',
+          defaults: {
+            responsibilities: {
+              fees_collector: 'stripe',
+              losses_collector: 'stripe',
+            },
+          },
+          configuration: {
+            merchant: {
+              capabilities: { card_payments: { requested: true } },
+            },
+          },
+          metadata: {
+            courtside_tenant_id: tenant.id,
+            courtside_subdomain: tenant.subdomain,
+          },
         },
-      });
+        { apiVersion: STRIPE_V2_API_VERSION },
+      );
       stripe_account_id = account.id;
+      // A just-created account can't take charges or payouts yet; the
+      // v2 response doesn't carry the v1 flags, so start them false and
+      // let ?refresh=true / account.updated fill in the real state.
       await db.query(
         `INSERT INTO stripe_connections (
            tenant_id, stripe_account_id,
            details_submitted, charges_enabled, payouts_enabled
-         ) VALUES ($1, $2, $3, $4, $5)
+         ) VALUES ($1, $2, false, false, false)
          ON CONFLICT (tenant_id) DO NOTHING`,
-        [
-          tenant.id,
-          stripe_account_id,
-          account.details_submitted,
-          account.charges_enabled,
-          account.payouts_enabled,
-        ],
+        [tenant.id, stripe_account_id],
       );
     }
 
     // Account links are short-lived (~5 min). Generate fresh on every
     // call — admins might revisit the page.
-    const link = await stripe.accountLinks.create({
-      account: stripe_account_id,
-      type: 'account_onboarding',
+    const link = await createOnboardingLink(stripe, {
+      stripe_account_id,
       return_url,
       refresh_url,
     });
