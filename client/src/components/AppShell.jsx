@@ -17,6 +17,7 @@ import {
   Home,
   LayoutDashboard,
   LogOut,
+  Mail,
   Menu,
   Package,
   Settings,
@@ -50,6 +51,7 @@ const ADMIN_NAV = [
     items: [
       { to: '/admin/members', label: 'Members', icon: UsersRound },
       { to: '/admin/staff', label: 'Staff', icon: UserCog },
+      { to: '/admin/email-list', label: 'Email list', icon: Mail },
     ],
   },
   {

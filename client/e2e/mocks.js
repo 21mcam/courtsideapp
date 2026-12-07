@@ -76,6 +76,13 @@ export const POLICY = {
   max_advance_booking_days: 30,
 };
 
+// Marketing opt-in checkbox (migration 038) — on, so every layout test
+// runs with it rendered.
+export const MARKETING_OPT_IN = {
+  enabled: true,
+  label: 'Yes, email me deals & event news',
+};
+
 // Dense slot grid for any requested date: 14:00Z–02:00Z next day,
 // every 30 min (matches a 9am–9pm EST day well enough for layout).
 function slotsFor(date) {
@@ -99,7 +106,12 @@ export async function installMocks(page) {
   );
   await page.route('**/api/customers/offerings**', (route) =>
     route.fulfill({
-      json: { offerings: OFFERINGS, categories: CATEGORIES, policy: POLICY },
+      json: {
+        offerings: OFFERINGS,
+        categories: CATEGORIES,
+        policy: POLICY,
+        marketing_opt_in: MARKETING_OPT_IN,
+      },
     }),
   );
   await page.route('**/api/waivers/current**', (route) =>

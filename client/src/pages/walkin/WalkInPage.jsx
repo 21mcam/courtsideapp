@@ -71,6 +71,9 @@ function fetchCatalog() {
       offerings: data.offerings ?? [],
       categories: data.categories ?? [],
       policy: { ...DEFAULT_POLICY, ...(data.policy ?? {}) },
+      // Optional "email me deals" checkbox (migration 038); absent on
+      // an older server → no checkbox.
+      marketing_opt_in: data.marketing_opt_in ?? null,
     };
   });
 }
@@ -319,6 +322,11 @@ export default function WalkInPage() {
         email: contact.email.trim(),
       },
       ...(contact.note.trim() ? { note: contact.note.trim() } : {}),
+      // Optional "email me deals" box — only a tick is sent; unticked
+      // never withdraws an earlier opt-in.
+      ...(contact.marketing_opt_in && catalog?.marketing_opt_in?.enabled
+        ? { marketing_opt_in: true }
+        : {}),
       ...(waiverRequired
         ? {
             waiver: {
@@ -557,6 +565,7 @@ export default function WalkInPage() {
               slotStart={derived.slotStart}
               contact={contact}
               onContactChange={setContact}
+              marketingOptIn={catalog.marketing_opt_in}
               waiver={waiver}
               waiverForm={waiverForm}
               onWaiverChange={setWaiverForm}

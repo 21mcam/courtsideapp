@@ -1373,6 +1373,9 @@ function CreateBookingModal({ draft, dateStr, tz, onClose, onCreated }) {
     full_name: '',
     email: '',
     phone: '',
+    // Staff asked and the customer said yes (migration 038, source
+    // 'admin'). Only offered once there's an email.
+    marketing_opt_in: false,
   });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -1490,6 +1493,9 @@ function CreateBookingModal({ draft, dateStr, tz, onClose, onCreated }) {
                 full_name: customer.full_name.trim(),
                 ...(customer.email.trim() ? { email: customer.email.trim() } : {}),
                 ...(customer.phone.trim() ? { phone: customer.phone.trim() } : {}),
+                ...(customer.marketing_opt_in && customer.email.trim()
+                  ? { marketing_opt_in: true }
+                  : {}),
               },
             }),
       };
@@ -1715,6 +1721,19 @@ function CreateBookingModal({ draft, dateStr, tz, onClose, onCreated }) {
                     setCustomer({ ...customer, email: e.target.value })
                   }
                 />
+                {customer.email.trim() && (
+                  <label className="flex min-h-11 items-center gap-2 text-sm text-slate-700 sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      className="h-5 w-5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                      checked={customer.marketing_opt_in}
+                      onChange={(e) =>
+                        setCustomer({ ...customer, marketing_opt_in: e.target.checked })
+                      }
+                    />
+                    They said yes to deals &amp; news emails
+                  </label>
+                )}
                 <p className="text-xs text-slate-500 sm:col-span-2">
                   Phone or email is enough. With an email they get a confirmation
                   and reminder.

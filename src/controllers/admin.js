@@ -11,6 +11,7 @@
 import { z } from 'zod';
 
 import { resolveDependent } from '../lib/dependents.js';
+import { captureOptIn, unsubscribeUrlFor } from '../lib/marketingConsent.js';
 
 import {
   sendAdminInvite,
@@ -671,12 +672,18 @@ const createAdminBookingSchema = z
           .max(50)
           .optional()
           .transform((s) => (s ? s : undefined)),
+        marketing_opt_in: z.boolean().optional(),
       })
       .refine((c) => c.full_name || c.first_name, {
         message: 'customer needs a name',
       })
       .refine((c) => c.email || c.phone, {
         message: 'customer needs an email or a phone number',
+      })
+      // Staff ticked "Customer said yes to deals emails" (038). Needs
+      // an email; recorded as source 'admin' with the staff user.
+      .refine((c) => !c.marketing_opt_in || c.email, {
+        message: 'email opt-in needs an email address',
       })
       .optional(),
   })
@@ -703,7 +710,12 @@ export async function createAdminBooking(req, res, next) {
       const name = c.full_name
         ? splitFullName(c.full_name)
         : { first_name: c.first_name, last_name: c.last_name ?? c.first_name };
-      customer = { ...name, email: c.email ?? null, phone: c.phone ?? null };
+      customer = {
+        ...name,
+        email: c.email ?? null,
+        phone: c.phone ?? null,
+        marketing_opt_in: c.marketing_opt_in === true,
+      };
     }
 
     const start = new Date(parsed.data.start_time);
@@ -878,6 +890,17 @@ export async function createAdminBooking(req, res, next) {
       }
     }
 
+    if (customer?.marketing_opt_in && customer.email) {
+      await captureOptIn(db, tenant.id, {
+        email: customer.email,
+        firstName: customer.first_name,
+        lastName: customer.last_name,
+        phone: customer.phone,
+        source: 'admin',
+        actorUserId: user.user_id,
+      });
+    }
+
     // Walk-in confirmation email — when the front desk captured an
     // email (phone-only bookings get none). Member bookings
     // created by the front desk skip email (the member was standing
@@ -885,6 +908,7 @@ export async function createAdminBooking(req, res, next) {
     // after withTenantContext's COMMIT flushes), fire-and-forget.
     // TODO: outbox for reliability-critical delivery.
     if (customer?.email) {
+      const unsubscribeUrl = await unsubscribeUrlFor(db, tenant, customer.email);
       res.on('finish', () => {
         sendBookingConfirmation({
           tenant,
@@ -894,6 +918,7 @@ export async function createAdminBooking(req, res, next) {
           resourceName: resource_name,
           startTime: booking.start_time,
           amountDueCents: booking.amount_due_cents,
+          unsubscribeUrl,
         }).catch((err) =>
           console.error('[email] booking confirmation send failed:', err),
         );

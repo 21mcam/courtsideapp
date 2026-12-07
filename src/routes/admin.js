@@ -68,6 +68,14 @@ import {
 } from '../controllers/stripeConnect.js';
 import { runTenantCleanup } from '../controllers/cleanup.js';
 import {
+  adminRecordOptIn,
+  adminWithdraw,
+  exportConsentsCsv,
+  getMarketingSettings,
+  listConsents,
+  putMarketingSettings,
+} from '../controllers/marketing.js';
+import {
   markBookingPaid,
   markBookingUnpaid,
   rescheduleAdminBooking,
@@ -182,6 +190,14 @@ router.get('/waiver-signatures', listWaiverSignatures);
 router.get('/reports/summary', getReportsSummary);
 router.get('/reports/members.csv', exportMembersCsv);
 router.get('/reports/bookings.csv', exportBookingsCsv);
+
+// Marketing email list (migration 038): explicit opt-ins only.
+router.get('/marketing/settings', getMarketingSettings);
+router.put('/marketing/settings', putMarketingSettings);
+router.get('/marketing/consents', listConsents);
+router.get('/marketing/consents.csv', exportConsentsCsv);
+router.post('/marketing/consents', adminRecordOptIn);
+router.post('/marketing/consents/:id/withdraw', adminWithdraw);
 
 // Blackouts (Phase 3 prep)
 router.get('/blackouts', listBlackouts);
