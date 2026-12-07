@@ -121,6 +121,15 @@ export async function handleStripeWebhook(req, res, next) {
           // pattern — the same endpoint handles every subscription,
           // invoice, payment, account event Stripe might send. We
           // only react to types we've explicitly wired up.
+          //
+          // One line per ignored event, though: a destination set up
+          // with the wrong payload style (thin events arrive as
+          // `v1.checkout.session.completed`) or the wrong event list
+          // otherwise fails completely silently — 200s in the request
+          // log, bookings stuck in pending_payment.
+          console.log(
+            `stripe webhook: ignoring ${event.type} (${event.id}, account ${accountId})`,
+          );
           break;
       }
     } catch (handlerErr) {
