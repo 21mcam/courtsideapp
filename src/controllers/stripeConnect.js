@@ -425,7 +425,6 @@ async function createOnboardingLink(stripe, { stripe_account_id, return_url, ref
         use_case: {
           type: 'account_onboarding',
           account_onboarding: {
-            configurations: ['merchant'],
             return_url,
             refresh_url,
           },
