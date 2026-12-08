@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { pool } from '../db/pool.js';
 import { createLoginThrottle } from '../lib/loginThrottle.js';
 import { tenantUrl } from '../lib/publicUrl.js';
+import { refreshTenantDomains } from '../lib/tenantDomains.js';
 import { signSupportHandoff } from '../lib/supportSession.js';
 import { verifyTotp } from '../lib/totp.js';
 import { platformAudit, signPlatformSession } from '../middleware/platformAuth.js';
@@ -102,12 +103,15 @@ export async function listTenants(req, res, next) {
       req.platformAdmin.id,
     ]);
     // visibility (migration 035) rides tenant_lookup, not the list fn.
-    const vis = await pool.query('SELECT id, visibility FROM tenant_lookup');
+    // SELECT *: custom_domain (039) is absent until that migration is applied.
+    const vis = await pool.query('SELECT * FROM tenant_lookup');
     const visById = new Map(vis.rows.map((v) => [v.id, v.visibility]));
+    const domainById = new Map(vis.rows.map((v) => [v.id, v.custom_domain ?? null]));
     res.json({
       tenants: r.rows.map((t) => ({
         ...t,
         visibility: visById.get(t.id) ?? 'public',
+        custom_domain: domainById.get(t.id) ?? null,
         booking_url: tenantUrl(t.subdomain, '/walk-in'),
       })),
     });
@@ -135,16 +139,20 @@ export async function getTenant(req, res, next) {
       [req.platformAdmin.id, req.params.id, 20],
     );
 
-    const vis = await pool.query('SELECT visibility FROM tenant_lookup WHERE id = $1', [
+    const vis = await pool.query('SELECT * FROM tenant_lookup WHERE id = $1', [
       req.params.id,
     ]);
     doc.tenant.visibility = vis.rows[0]?.visibility ?? 'public';
+    doc.tenant.custom_domain = vis.rows[0]?.custom_domain ?? null;
 
     res.json({
       ...doc,
       urls: {
         home: tenantUrl(doc.tenant.subdomain, '/'),
         booking: tenantUrl(doc.tenant.subdomain, '/walk-in'),
+        // Always the {subdomain}.{APP_HOSTNAME} host — the fallback that
+        // works even before a custom domain's DNS is pointed here.
+        platform_host: `${doc.tenant.subdomain}.${process.env.APP_HOSTNAME || 'localhost'}`,
       },
       audit: audit.rows,
     });
@@ -227,6 +235,64 @@ export async function setVisibility(req, res, next) {
       throw err;
     }
     res.json({ visibility: parsed.data.visibility });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// PATCH /api/platform/tenants/:id/custom-domain  { custom_domain }
+// A bare hostname, or null/'' to clear (migration 039). Audited in the
+// DB function. The hostname still has to be attached to the deployment
+// and pointed here by DNS — see docs/CUSTOM_DOMAINS.md.
+const HOSTNAME = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const customDomainSchema = z.object({
+  custom_domain: z.union([z.string().max(253), z.null()]),
+});
+
+export async function setCustomDomain(req, res, next) {
+  try {
+    if (!UUID.test(req.params.id)) return res.status(404).json({ error: 'tenant not found' });
+    const parsed = customDomainSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'custom_domain must be a hostname or null' });
+
+    const domain = (parsed.data.custom_domain ?? '').trim().toLowerCase() || null;
+    if (domain) {
+      if (!HOSTNAME.test(domain)) {
+        return res.status(400).json({
+          error: 'Enter just the hostname, like app.example.com — no https:// and no path.',
+        });
+      }
+      // Hosts under APP_HOSTNAME only ever resolve by subdomain, so one
+      // stored here would silently never match.
+      const apex = (process.env.APP_HOSTNAME || 'localhost').toLowerCase();
+      if (domain === apex || domain.endsWith('.' + apex)) {
+        return res.status(400).json({ error: `A custom domain can't be under ${apex}.` });
+      }
+    }
+
+    try {
+      await pool.query('SELECT platform_set_custom_domain($1, $2, $3, $4)', [
+        req.platformAdmin.id,
+        req.params.id,
+        domain,
+        req.ip,
+      ]);
+    } catch (err) {
+      if (/tenant not found/.test(err.message)) return res.status(404).json({ error: 'tenant not found' });
+      if (err.code === '23505') {
+        return res.status(409).json({ error: 'Another facility already uses that domain.' });
+      }
+      if (err.code === '23514') {
+        return res.status(400).json({ error: 'That is not a valid hostname.' });
+      }
+      throw err;
+    }
+    // Links built from here on use the new host without waiting for
+    // the periodic refresh.
+    await refreshTenantDomains().catch((err) =>
+      console.error('[tenant-domains] refresh failed:', err),
+    );
+    res.json({ custom_domain: domain });
   } catch (err) {
     next(err);
   }

@@ -6,39 +6,49 @@
 //
 //   * {subdomain}.{APP_HOSTNAME} — tenant pages: indexable only when
 //     tenants.visibility = 'public'.
+//   * a facility's custom domain (migration 039) — same rule; once a
+//     facility has one, its subdomain host is never indexable, so
+//     search engines see a single copy.
 //   * the apex, admin.{APP_HOSTNAME} (platform console), unknown hosts —
 //     never indexed.
 //
 // Server-side on purpose: Google honours an X-Robots-Tag header and
 // robots.txt without running our JavaScript.
 //
-// Visibility is cached per subdomain for CACHE_MS so a page load
+// Visibility is cached per host for CACHE_MS so a page load
 // (HTML + a dozen assets) costs at most one lookup.
 
-import { pool } from '../db/pool.js';
-import { extractSubdomain } from './resolveTenant.js';
+import { isIndexableHost, lookupTenantByHost } from './resolveTenant.js';
 
 const CACHE_MS = 60 * 1000;
-const cache = new Map(); // subdomain -> { indexable, at }
+const cache = new Map(); // host key -> { indexable, at }
+const CACHE_MAX = 5000; // Host is attacker-controlled; don't grow forever
 
 export function __clearCrawlerCache() {
   cache.clear();
 }
 
 async function isIndexable(req) {
-  const sub = extractSubdomain(req.hostname, req.query);
-  if (!sub || sub === 'admin') return false;
-  const hit = cache.get(sub);
+  // Bare localhost carries the tenant in ?tenant=, so it's part of the key.
+  const host = String(req.hostname || '').toLowerCase();
+  const key =
+    host === 'localhost' || host === '127.0.0.1'
+      ? `${host}?${typeof req.query.tenant === 'string' ? req.query.tenant : ''}`
+      : host;
+  const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.indexable;
   let indexable = false;
   try {
-    const r = await pool.query('SELECT visibility FROM tenant_lookup WHERE subdomain = $1', [sub]);
-    indexable = r.rows[0]?.visibility === 'public';
+    // 'admin' (the platform console) is a reserved subdomain, so it
+    // never matches a tenant and falls through to not-indexable.
+    const { tenant } = await lookupTenantByHost(host, req.query);
+    indexable = isIndexableHost(tenant, host);
   } catch (err) {
     console.error('[crawler-policy] lookup failed:', err);
     return false; // fail closed: never index on error
   }
-  cache.set(sub, { indexable, at: Date.now() });
+  if (cache.size >= CACHE_MAX) cache.clear();
+  cache.set(key, { indexable, at: Date.now() });
   return indexable;
 }
 

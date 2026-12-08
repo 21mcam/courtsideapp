@@ -65,6 +65,7 @@ const ACTION_LABELS = {
   'tenant.create': 'Created facility',
   'tenant.billing_update': 'Changed billing',
   'tenant.visibility_update': 'Changed visibility',
+  'tenant.custom_domain_update': 'Changed custom domain',
   'support_session.issue': 'Requested view-as-owner link',
   'support_session.open': 'Opened view-as-owner session',
 };
@@ -106,6 +107,8 @@ export function auditDetail(entry) {
     }
     case 'tenant.visibility_update':
       return `${d.from ?? '?'} → ${d.to ?? '?'}`;
+    case 'tenant.custom_domain_update':
+      return `${d.from ?? 'none'} → ${d.to ?? 'none'}`;
     default:
       return '';
   }

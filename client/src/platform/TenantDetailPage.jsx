@@ -71,6 +71,7 @@ export default function TenantDetailPage() {
         <SetupCard doc={doc} />
         <BillingCard doc={doc} onChanged={load} />
         <VisibilityCard tenant={tenant} onChanged={load} />
+        <CustomDomainCard tenant={tenant} platformHost={doc.urls.platform_host} onChanged={load} />
         <ActivityCard doc={doc} />
         <StaffCard staff={doc.staff} />
         <ProfileCard tenant={tenant} />
@@ -368,6 +369,92 @@ function VisibilityCard({ tenant, onChanged }) {
         })}
       </div>
       {error && <p className="mt-2 text-sm text-rose-600">{error}</p>}
+    </Card>
+  );
+}
+
+// Migration 039. A facility that already sends customers to its own
+// address keeps it. Saving here only tells Courtside which facility
+// the hostname belongs to — the hostname also has to be added to the
+// deployment and pointed at it in DNS (docs/CUSTOM_DOMAINS.md).
+function CustomDomainCard({ tenant, platformHost, onChanged }) {
+  const current = tenant.custom_domain ?? '';
+  const [value, setValue] = useState(current);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => setValue(current), [current]);
+
+  const trimmed = value.trim().toLowerCase();
+  const dirty = trimmed !== current;
+
+  async function save(domain) {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await papi(`/api/platform/tenants/${tenant.id}/custom-domain`, {
+        method: 'PATCH',
+        body: JSON.stringify({ custom_domain: domain || null }),
+      });
+      if (!res.ok) {
+        const b = await res.json().catch(() => ({}));
+        throw new Error(b.error || 'Could not save the domain.');
+      }
+      onChanged();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card title="Custom domain">
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (dirty && !busy) save(trimmed);
+        }}
+      >
+        <label className="block text-sm">
+          <span className="text-slate-500">Web address customers use</span>
+          <input
+            type="text"
+            inputMode="url"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder="app.example.com"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+          />
+        </label>
+        <div className="flex items-center gap-2">
+          <Button type="submit" disabled={!dirty || busy}>
+            {busy ? 'Saving…' : 'Save'}
+          </Button>
+          {current && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => save('')}
+              className="h-8 rounded-lg px-3 text-xs font-medium text-rose-600 hover:bg-rose-50"
+            >
+              Remove
+            </button>
+          )}
+        </div>
+        {error && <p className="text-sm text-rose-600">{error}</p>}
+        <p className="text-xs text-slate-500">
+          {current
+            ? `Emails and shared links use ${current}. `
+            : 'Leave empty to use the standard address. '}
+          {platformHost} always keeps working. The domain must also be added to the
+          deployment and pointed at it in DNS before it loads.
+        </p>
+      </form>
     </Card>
   );
 }

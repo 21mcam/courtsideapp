@@ -8,6 +8,7 @@ import { pool } from './db/pool.js';
 import { runCleanupSweep } from './controllers/cleanup.js';
 import { runReminderSweep } from './controllers/reminders.js';
 import { runHorizonSweep } from './controllers/classSchedules.js';
+import { startTenantDomainRefresh } from './lib/tenantDomains.js';
 
 const port = Number.parseInt(process.env.PORT, 10) || 3000;
 
@@ -28,6 +29,11 @@ if (process.env.RESEND_API_KEY && !process.env.EMAIL_FROM) {
 app.listen(port, () => {
   console.log(`courtside listening on :${port}`);
 });
+
+// Custom domains (migration 039): keep the subdomain → domain map that
+// lib/publicUrl.js builds links from fresh. Not behind
+// SCHEDULER_ENABLED — it's a read-only cache every instance needs.
+startTenantDomainRefresh();
 
 // Weekly credit reset scheduler — hourly call into the idempotent SQL
 // function (migration 022). It no-ops unless a tenant's local clock
