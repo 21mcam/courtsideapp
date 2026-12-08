@@ -2,7 +2,7 @@
 // The accent applies live on click, then persists via PUT
 // /api/admin/theme (which needs migration 019 on the live DB).
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
 import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
@@ -30,6 +30,38 @@ export default function AdminSettings() {
   const [replyToSaving, setReplyToSaving] = useState(false);
   const [replyToError, setReplyToError] = useState(null);
   const [replyToSaved, setReplyToSaved] = useState(false);
+
+  // Staff booking notifications. Unlike the reply-to address this one
+  // isn't on the public /api/tenant payload (it's the facility's own
+  // inbox), so it's fetched from the admin API on mount.
+  const [notify, setNotify] = useState('');
+  const [notifyLoaded, setNotifyLoaded] = useState(false);
+  const [notifySaving, setNotifySaving] = useState(false);
+  const [notifyError, setNotifyError] = useState(null);
+  const [notifySaved, setNotifySaved] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await api('/api/admin/staff-notification-email');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = await res.json();
+        if (cancelled) return;
+        setNotify(body.staff_notification_email || '');
+        setNotifyLoaded(true);
+      } catch (err) {
+        // Leave the field disabled: saving a blank over an address we
+        // failed to load would silently turn notifications off.
+        if (!cancelled) {
+          setNotifyError(`Couldn't load your booking-email address: ${err.message}`);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const [biz, setBiz] = useState({
     address_street: tenant.address?.street || '',
@@ -125,6 +157,31 @@ export default function AdminSettings() {
       setReplyToError(`Couldn't save reply-to address: ${err.message}`);
     } finally {
       setReplyToSaving(false);
+    }
+  }
+
+  async function saveNotify(e) {
+    e.preventDefault();
+    if (notifySaving) return;
+    setNotifySaving(true);
+    setNotifyError(null);
+    setNotifySaved(false);
+    try {
+      const res = await api('/api/admin/staff-notification-email', {
+        method: 'PUT',
+        body: JSON.stringify({ staff_notification_email: notify.trim() || null }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `HTTP ${res.status}`);
+      }
+      const body = await res.json();
+      setNotify(body.staff_notification_email || '');
+      setNotifySaved(true);
+    } catch (err) {
+      setNotifyError(`Couldn't save that address: ${err.message}`);
+    } finally {
+      setNotifySaving(false);
     }
   }
 
@@ -352,6 +409,41 @@ export default function AdminSettings() {
         {replyToSaved && (
           <p className="mt-2 text-xs text-emerald-600">Saved.</p>
         )}
+
+        <div className="mt-6 border-t border-slate-100 pt-5">
+          <p className="mb-4 text-sm text-slate-500">
+            Get an email whenever a customer or member books, moves or
+            cancels online. Bookings your staff enter don&rsquo;t send
+            one. Leave blank to turn this off.
+          </p>
+          {notifyError && (
+            <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+              {notifyError}
+            </div>
+          )}
+          <form onSubmit={saveNotify} className="flex items-end gap-3">
+            <Field label="Email us when someone books" className="grow">
+              <Input
+                type="email"
+                placeholder="frontdesk@yourfacility.com"
+                value={notify}
+                disabled={!notifyLoaded}
+                onChange={(e) => {
+                  setNotify(e.target.value);
+                  setNotifySaved(false);
+                }}
+              />
+            </Field>
+            <Button type="submit" disabled={notifySaving || !notifyLoaded}>
+              {notifySaving ? 'Saving…' : 'Save'}
+            </Button>
+          </form>
+          {notifySaved && (
+            <p className="mt-2 text-xs text-emerald-600">
+              {notify ? 'Saved.' : 'Saved — booking emails are off.'}
+            </p>
+          )}
+        </div>
       </Card>
     </Page>
   );

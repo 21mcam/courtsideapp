@@ -43,3 +43,9 @@ export function buildManageUrl(subdomain, token) {
     `/walk-in/manage?token=${encodeURIComponent(token)}`,
   );
 }
+
+// The admin bookings page — where staff-notification emails
+// (migration 039) send whoever is at the desk.
+export function buildAdminBookingsUrl(subdomain) {
+  return tenantUrl(subdomain, '/admin/bookings');
+}

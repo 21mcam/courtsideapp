@@ -37,7 +37,11 @@ import crypto from 'node:crypto';
 
 import { z } from 'zod';
 import { getStripe } from '../services/stripe.js';
-import { sendBookingReschedule, buildManageUrl } from '../services/email.js';
+import {
+  sendBookingReschedule,
+  buildManageUrl,
+  notifyStaffOfBooking,
+} from '../services/email.js';
 import {
   getAdvancePolicy,
   advanceWindowViolation,
@@ -73,6 +77,16 @@ export function splitFullName(fullName) {
     first_name: tokens.slice(0, -1).join(' '),
     last_name: tokens[tokens.length - 1],
   };
+}
+
+// The inverse, for display (staff notifications): a row carrying
+// customer_first_name / customer_last_name → "Jo Walker". Undoes the
+// single-token duplication above ("Cher", not "Cher Cher").
+export function customerFullName(row) {
+  const first = row?.customer_first_name ?? null;
+  const last = row?.customer_last_name ?? null;
+  if (first && last && first !== last) return `${first} ${last}`;
+  return first || last || null;
 }
 
 const createSchema = z.object({
@@ -881,7 +895,8 @@ export async function rescheduleManagedBooking(req, res, next) {
     const bookingRes = await db.query(
       `SELECT id, status, payment_status, member_id, offering_id,
               resource_id, start_time, end_time, customer_note,
-              customer_first_name, customer_email,
+              customer_first_name, customer_last_name, customer_email,
+              customer_phone,
               amount_paid_cents, reschedule_count
          FROM bookings
         WHERE tenant_id = $1
@@ -1016,6 +1031,22 @@ export async function rescheduleManagedBooking(req, res, next) {
       }).catch((err) =>
         console.error('[email] reschedule confirmation send failed:', err),
       );
+      // And the facility (migration 039): the customer moved it
+      // themselves through the manage link — no login, so no actor.
+      notifyStaffOfBooking({
+        tenant,
+        event: 'rescheduled',
+        source: 'walk_in',
+        personName: customerFullName(booking),
+        personEmail: booking.customer_email,
+        personPhone: booking.customer_phone,
+        offeringName: offering.name,
+        resourceName,
+        previousStartTime: booking.start_time,
+        startTime: updated.start_time,
+        amountPaidCents: booking.amount_paid_cents,
+        customerNote: booking.customer_note,
+      });
     });
 
     res.json({

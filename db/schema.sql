@@ -139,6 +139,19 @@ CREATE TABLE tenants (
                                   CONSTRAINT tenants_ga4_measurement_id_shape
                                   CHECK (ga4_measurement_id IS NULL
                                          OR ga4_measurement_id ~ '^G-[A-Z0-9]{4,16}$'),
+  -- Staff booking notifications (migration 039): where the facility is
+  -- emailed when a customer or member — never staff — books, moves or
+  -- cancels. NULL = off. No fallback to reply_to_email. Same
+  -- normalize-on-write CHECK as reply_to_email.
+  staff_notification_email        text
+                                  CONSTRAINT tenants_staff_notification_email_check CHECK (
+                                    staff_notification_email IS NULL
+                                    OR (
+                                      staff_notification_email = lower(btrim(staff_notification_email))
+                                      AND btrim(staff_notification_email) <> ''
+                                      AND staff_notification_email !~ '\s'
+                                    )
+                                  ),
   -- Weekly credit reset bookkeeping: when run_weekly_credit_resets()
   -- last completed for this tenant. Default now() starts the cycle
   -- at tenant creation, so the first reset fires the following
@@ -223,7 +236,10 @@ SELECT
   google_rating,
   google_review_count,
   google_reviews_url,
-  ga4_measurement_id
+  ga4_measurement_id,
+  -- Migration 039, appended last. (In the migrated DB it follows
+  -- 035's `visibility`, which this file does not mirror yet.)
+  staff_notification_email
 FROM tenants;
 
 COMMENT ON VIEW tenant_lookup IS
@@ -252,6 +268,31 @@ $$;
 
 REVOKE ALL ON FUNCTION set_tenant_reply_to(uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION set_tenant_reply_to(uuid, text) TO app_runtime;
+
+-- ----------------------------------------------------------
+-- Staff-notification address setter (migration 039). NULL turns the
+-- feature off. Same SECURITY DEFINER + GUC guard pattern as
+-- set_tenant_reply_to.
+CREATE OR REPLACE FUNCTION set_tenant_staff_notification_email(
+  p_tenant_id uuid,
+  p_email     text
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF p_tenant_id IS DISTINCT FROM current_setting('app.current_tenant_id', true)::uuid THEN
+    RAISE EXCEPTION 'tenant mismatch';
+  END IF;
+
+  UPDATE tenants SET staff_notification_email = p_email WHERE id = p_tenant_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION set_tenant_staff_notification_email(uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION set_tenant_staff_notification_email(uuid, text) TO app_runtime;
 
 -- ----------------------------------------------------------
 -- Tenant business-info setter (migration 029). Full-replace semantics

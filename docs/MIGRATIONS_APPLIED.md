@@ -9,6 +9,19 @@ brought forward — update it every time you apply a migration.
 |---|---|---|---|
 | Production (live Supabase) | **037** | 2026-11-10 | 001–019 during initial phases; 020–025 at PR #51 merge (025 = platform billing); 026–029 with walk-in checkout v2 (PR #53, live 2026-07-27); 030 theme; 031 booking import provenance applied by hand 2026-08-08; 032 platform console (PR #57), 033 booking reminders (PR #63), 034 family accounts (PR #64) and 035 tenant visibility applied by hand 2026-10-08; 036 slot interval (PR #67) and 037 front desk (PR #68) applied by hand 2026-11-10. |
 
+**In the repo but NOT yet applied to live:**
+
+| Migration | What | Status |
+|---|---|---|
+| 039 `039_staff_notifications.sql` | Staff booking notifications: `tenants.staff_notification_email`, appended to `tenant_lookup`, setter `set_tenant_staff_notification_email` | **NOT applied.** Safe to deploy the code first — the feature reads as "off" and only the Settings save fails until the migration is run. (038 is reserved by the marketing-consent migration on an open branch; 039 does not depend on it and the two can be applied in either order — 038 doesn't touch `tenant_lookup`.) |
+
+After applying 039, spot-check:
+
+```sql
+-- 039 → staff notifications (expect 1 row, NULL for every tenant)
+SELECT DISTINCT staff_notification_email FROM tenant_lookup;
+```
+
 To verify what's actually live, run this in the SQL editor and
 compare against `ls db/migrations/`:
 

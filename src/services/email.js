@@ -14,6 +14,9 @@
 //      req.tenant-shaped object (name, subdomain, timezone,
 //      theme_accent, reply_to_email — all on tenant_lookup as of
 //      migration 020) plus the event details, render, and send.
+//   4. notifyStaffOfBooking — the facility-facing side (migration
+//      039): the one helper every customer/member write path calls
+//      after commit. It decides whether anything is sent at all.
 //
 // Sender identity (CLAUDE.md): "from" is platform-owned
 // (EMAIL_FROM env, default 'Courtside <noreply@courtside.app>')
@@ -29,7 +32,12 @@
 // reliability-critical sends (CLAUDE.md, Phase 3+).
 
 import { Resend } from 'resend';
-import { tenantUrl, buildBookingUrl, buildManageUrl } from '../lib/publicUrl.js';
+import {
+  tenantUrl,
+  buildBookingUrl,
+  buildManageUrl,
+  buildAdminBookingsUrl,
+} from '../lib/publicUrl.js';
 
 let _resend = null;
 
@@ -395,6 +403,117 @@ ${refundNote ? `                <p style="margin:0 0 8px;font-weight:600;">${esc
     ...(refundNote ? ['', refundNote] : []),
     '',
     'Questions? Reply to this email or contact the facility.',
+  ].join('\n');
+  return { subject, html, text };
+}
+
+// Staff notification (migration 039): tells the FACILITY that a
+// customer or member booked, moved or cancelled. Written for whoever
+// is at the desk — who, what, where, when, what they paid — with one
+// button into the admin bookings page. Never sent for staff actions
+// (see notifyStaffOfBooking).
+//
+//   event:  'booked' | 'rescheduled' | 'cancelled'
+//   source: 'member' | 'walk_in'
+const STAFF_EVENT_COPY = {
+  booked: { heading: 'New booking', verb: 'booked' },
+  rescheduled: { heading: 'Booking moved', verb: 'moved their booking for' },
+  cancelled: { heading: 'Booking cancelled', verb: 'cancelled' },
+};
+
+const STAFF_SOURCE_LABEL = { member: 'Member', walk_in: 'Walk-in' };
+
+function creditsLabel(n) {
+  return `${n} credit${n === 1 ? '' : 's'}`;
+}
+
+export function renderStaffBookingNotificationEmail({
+  tenantName,
+  accent,
+  timezone,
+  event,
+  source,
+  personName = null,
+  personEmail = null,
+  personPhone = null,
+  participantName = null,
+  offeringName,
+  resourceName = null,
+  startTime,
+  previousStartTime = null,
+  creditCost = null,
+  amountPaidCents = null,
+  refundCredits = null,
+  customerNote = null,
+  adminUrl = null,
+}) {
+  const copy = STAFF_EVENT_COPY[event];
+  if (!copy) throw new Error(`staff notification: unknown event ${event}`);
+  const sourceLabel = STAFF_SOURCE_LABEL[source] ?? null;
+  const when = formatInTenantTz(startTime, timezone);
+  const who = personName || personEmail || 'Someone';
+
+  // What it cost them. A cancellation also reports what came back
+  // (members only — walk-in money isn't refunded in-app).
+  let payment = null;
+  if (creditCost > 0) payment = creditsLabel(creditCost);
+  else if (amountPaidCents > 0) payment = `${formatMoney(amountPaidCents)} paid online`;
+  const refunded =
+    event === 'cancelled' && creditCost > 0
+      ? refundCredits > 0
+        ? creditsLabel(refundCredits)
+        : 'No credits'
+      : null;
+
+  const rows = [
+    ['Who', personName],
+    ['Email', personEmail],
+    ['Phone', personPhone],
+    // Booked for a family member (migration 034); omitted otherwise.
+    ['Booked for', participantName],
+    ['Service', offeringName],
+    ['Where', resourceName],
+    [event === 'rescheduled' ? 'New time' : 'When', when],
+    [
+      'Was',
+      event === 'rescheduled' && previousStartTime
+        ? formatInTenantTz(previousStartTime, timezone)
+        : null,
+    ],
+    [event === 'cancelled' ? 'Paid' : 'Payment', payment],
+    ['Refunded', refunded],
+    ['Booked as', sourceLabel],
+    ['Their note', customerNote],
+  ];
+
+  const subject = `${copy.heading}: ${who} · ${offeringName} · ${when}`;
+  const lead = `${who} ${copy.verb} ${offeringName}.`;
+  const hex = accentHex(accent);
+  const linkHtml = adminUrl
+    ? `                <p style="margin:0 0 16px;">
+                  <a href="${escapeHtml(adminUrl)}" style="display:inline-block;background-color:${hex};color:#ffffff;text-decoration:none;font-weight:600;padding:10px 20px;border-radius:8px;">Open bookings</a>
+                </p>
+`
+    : '';
+  const replyHint = personEmail ? 'Reply to this email to reach them directly. ' : '';
+  const why = `${replyHint}You get these because booking notifications are turned on in Settings.`;
+  const html = renderLayout({
+    tenantName,
+    accent,
+    bodyHtml: `                <p style="margin:0 0 8px;font-size:17px;font-weight:700;">${escapeHtml(copy.heading)}</p>
+                <p style="margin:0;">${escapeHtml(lead)}</p>
+${detailRowsHtml(rows)}
+${linkHtml}                <p style="margin:0;color:#64748b;font-size:13px;">${escapeHtml(why)}</p>`,
+  });
+  const text = [
+    copy.heading,
+    '',
+    lead,
+    '',
+    detailRowsText(rows),
+    '',
+    ...(adminUrl ? ['Open bookings:', adminUrl, ''] : []),
+    why,
   ].join('\n');
   return { subject, html, text };
 }
@@ -832,6 +951,67 @@ export function sendMemberWelcome({ tenant, to, firstName, setPasswordUrl = null
     setPasswordUrl,
   });
   return sendEmail({ to, subject, html, text, replyTo });
+}
+
+// ---------- staff notifications (migration 039) ----------
+
+// Should the facility hear about this? Only when:
+//   * the tenant set a staff_notification_email (NULL = feature off;
+//     also undefined until migration 039 is applied to the live DB,
+//     which degrades to "off"),
+//   * the tenant isn't billing-locked (same rule as the reminder
+//     sweep: locked-out tenants send nothing), and
+//   * the person acting is NOT staff. `actor` is req.user on
+//     authenticated routes and null where there is no login (Stripe
+//     webhook, manage-token link). A signed-in user with an admin_id
+//     is staff even when they are also a member — the same test the
+//     shared cancel endpoints use to stamp cancelled_by_type.
+export function wantsStaffNotification(tenant, actor = null) {
+  if (!tenant?.staff_notification_email) return false;
+  if (tenant.is_billing_ok === false) return false;
+  if (actor && (actor.admin_id || actor.role === 'admin')) return false;
+  return true;
+}
+
+// To the facility, with the customer's/member's own address as
+// reply-to (when there is one) so staff can answer them directly.
+// Deliberately NOT tenant.reply_to_email — that would be the facility
+// replying to itself.
+export function sendStaffBookingNotification({ tenant, ...details }) {
+  const { subject, html, text } = renderStaffBookingNotificationEmail({
+    tenantName: tenant.name,
+    accent: tenant.theme_accent,
+    timezone: tenant.timezone,
+    adminUrl: buildAdminBookingsUrl(tenant.subdomain),
+    ...details,
+  });
+  return sendEmail({
+    to: tenant.staff_notification_email,
+    subject,
+    html,
+    text,
+    replyTo: details.personEmail ?? undefined,
+  });
+}
+
+// THE staff-notification entry point. Every customer/member write
+// path calls this AFTER its transaction commits (request handlers
+// from res.on('finish'); webhook handlers after their explicit
+// COMMIT). Fire-and-forget, and it never throws — a notification must
+// not be able to fail (or crash) a booking. Returns whether a send
+// was started.
+// TODO: outbox for reliability-critical delivery.
+export function notifyStaffOfBooking({ tenant, actor = null, ...details }) {
+  if (!wantsStaffNotification(tenant, actor)) return false;
+  try {
+    sendStaffBookingNotification({ tenant, ...details }).catch((err) =>
+      console.error('[email] staff booking notification send failed:', err),
+    );
+  } catch (err) {
+    console.error('[email] staff booking notification render failed:', err);
+    return false;
+  }
+  return true;
 }
 
 // Platform → operator. Deliberately NO replyTo: tenant.reply_to_email

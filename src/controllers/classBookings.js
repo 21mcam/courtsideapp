@@ -23,6 +23,8 @@
 // gets an email, the same member booking a class doesn't — accepted
 // asymmetry for now. v1.1: add sendBookingConfirmation /
 // sendBookingCancellation here mirroring bookings.js.
+// (The FACILITY is told, though: staff notifications — migration 039 —
+// fire here for member book + self-cancel when the tenant has them on.)
 //
 // Endpoints:
 //   GET   /api/class-instances           list bookable instances
@@ -34,11 +36,62 @@
 import { z } from 'zod';
 import { dependentIdSchema, resolveDependent } from '../lib/dependents.js';
 
-import { findPlanCategoryRestriction } from './bookings.js';
+import {
+  notifyStaffOfBooking,
+  wantsStaffNotification,
+} from '../services/email.js';
+import { findPlanCategoryRestriction, memberFullName } from './bookings.js';
 import {
   findMissingWaiverSignature,
   WAIVER_REQUIRED_CODE,
 } from './waivers.js';
+
+// Staff notification for a member's class spot (migration 039): one
+// read inside the transaction for everything the email shows, then the
+// send after commit. Skipped entirely — no query — unless the tenant
+// has notifications on and the caller isn't staff.
+async function queueStaffClassNotification(req, res, classBookingId, details) {
+  const { tenant, db, user } = req;
+  if (!wantsStaffNotification(tenant, user)) return;
+  const r = await db.query(
+    `SELECT m.first_name, m.last_name, m.email, m.phone,
+            d.first_name AS dependent_first_name,
+            d.last_name AS dependent_last_name,
+            o.name AS offering_name, rs.name AS resource_name,
+            ci.start_time
+       FROM class_bookings cb
+       JOIN class_instances ci
+         ON ci.tenant_id = cb.tenant_id AND ci.id = cb.class_instance_id
+       JOIN offerings o ON o.tenant_id = ci.tenant_id AND o.id = ci.offering_id
+       JOIN resources rs ON rs.tenant_id = ci.tenant_id AND rs.id = ci.resource_id
+  LEFT JOIN members m ON m.tenant_id = cb.tenant_id AND m.id = cb.member_id
+  LEFT JOIN dependents d ON d.tenant_id = cb.tenant_id AND d.id = cb.dependent_id
+      WHERE cb.tenant_id = $1 AND cb.id = $2`,
+    [tenant.id, classBookingId],
+  );
+  const row = r.rows[0];
+  if (!row) return;
+  // After COMMIT (res 'finish' fires once withTenantContext has
+  // committed), fire-and-forget. TODO: outbox.
+  res.on('finish', () => {
+    if (res.statusCode >= 400) return;
+    notifyStaffOfBooking({
+      tenant,
+      actor: user,
+      source: 'member',
+      personName: memberFullName(row),
+      personEmail: row.email,
+      personPhone: row.phone,
+      participantName: row.dependent_first_name
+        ? `${row.dependent_first_name} ${row.dependent_last_name}`
+        : null,
+      offeringName: row.offering_name,
+      resourceName: row.resource_name,
+      startTime: row.start_time,
+      ...details,
+    });
+  });
+}
 
 // ============================================================
 // GET /api/class-instances — member-readable upcoming list
@@ -286,6 +339,10 @@ export async function createMemberClassBooking(req, res, next) {
         [tenant.id, member_id, -ci.credit_cost, user.user_id, booking.id],
       );
       const { entry_id, balance_after } = creditRes.rows[0];
+      await queueStaffClassNotification(req, res, booking.id, {
+        event: 'booked',
+        creditCost: ci.credit_cost,
+      });
       res.status(201).json({
         class_booking: booking,
         ledger_entry_id: entry_id,
@@ -444,6 +501,14 @@ export async function cancelMemberClassBooking(req, res, next) {
       refund_entry_id = refundRes.rows[0].entry_id;
       balance_after = refundRes.rows[0].balance_after;
     }
+
+    // Member self-cancel → tell the facility. Admins share this
+    // endpoint; the helper skips them (caller has an admin_id).
+    await queueStaffClassNotification(req, res, cb.id, {
+      event: 'cancelled',
+      creditCost: cb.credit_cost_charged,
+      refundCredits,
+    });
 
     res.json({
       class_booking_id: id,
