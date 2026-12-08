@@ -500,23 +500,6 @@ function signedWebhook(event) {
   });
 }
 
-function paidEvent(metadata, amount_total) {
-  return {
-    id: `evt_${randomUUID()}`,
-    type: 'checkout.session.completed',
-    account: stripe_account_id,
-    data: {
-      object: {
-        id: `cs_${randomUUID().slice(0, 8)}`,
-        mode: 'payment',
-        amount_total,
-        payment_intent: `pi_${randomUUID().slice(0, 8)}`,
-        metadata: { courtside_tenant_id: tenant_id, ...metadata },
-      },
-    },
-  };
-}
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Request-path emails fire on res 'finish', which can land a tick
@@ -901,9 +884,18 @@ test('walk-in: pending_payment hold → none; payment webhook → exactly one', 
     assert.ok(mail.text.includes(part), `staff email missing "${part}"`);
   }
 
-  // A Stripe redelivery of an already-confirmed booking's session
-  // lands in the refund path, not here — still one.
-  assert.equal(staffMails().length, 1);
+  // Stripe delivers the same completed session again (new event id,
+  // so the webhook dedup row doesn't swallow it). The booking is
+  // already confirmed, so the status='pending_payment' guard matches
+  // nothing and the handler falls into the refund path — the desk is
+  // NOT told a second time.
+  __clearSkippedEmails();
+  await payWalkIn(created);
+  await noStaffEmail();
+  const row = await privilegedPool.query(`SELECT status FROM bookings WHERE id = $1`, [
+    created.booking.id,
+  ]);
+  assert.equal(row.rows[0].status, 'confirmed');
 });
 
 test('customer reschedule via the manage link → exactly one, with the previous time', { skip }, async () => {
@@ -987,26 +979,51 @@ test('walk-in class spot: hold → none; payment webhook → exactly one', { ski
   const instance = await makeClassInstance('18:00');
   const email = `class-${randomUUID()}@example.com`;
   __clearSkippedEmails();
-  const class_booking_id = (
-    await privilegedPool.query(
-      `INSERT INTO class_bookings (
-         tenant_id, class_instance_id,
-         customer_first_name, customer_last_name, customer_email, customer_phone,
-         status, hold_expires_at, amount_due_cents, credit_cost_charged, payment_status
-       ) VALUES ($1, $2, 'Pat', 'Parent', $3, '+15555550170',
-                 'pending_payment', now() + interval '30 minutes', 2500, 0, 'pending')
-       RETURNING id`,
-      [tenant_id, instance, email],
-    )
-  ).rows[0].id;
-
-  const res = await signedWebhook(
-    paidEvent(
-      { courtside_type: 'class_booking', courtside_class_booking_id: class_booking_id },
-      2500,
-    ),
+  // The hold goes through the real public endpoint (faked Stripe):
+  // an abandoned class checkout must not ping the desk.
+  const hold = await publicFetch(
+    '/api/customers/class-bookings',
+    post({
+      class_instance_id: instance,
+      customer: { full_name: 'Pat Parent', phone: '+15555550170', email },
+      success_url: 'https://app.example/walk-in/success',
+      cancel_url: 'https://app.example/walk-in/classes',
+    }),
   );
-  assert.equal(res.status, 200);
+  const created = await hold.json().catch(() => ({}));
+  assert.equal(hold.status, 201, `class hold failed: ${created.error}`);
+  await sleep(250);
+  assert.equal(__getSkippedEmails().length, 0, 'a class hold emails nobody');
+  const held = await privilegedPool.query(
+    `SELECT id, status FROM class_bookings
+      WHERE tenant_id = $1 AND class_instance_id = $2 AND customer_email = $3`,
+    [tenant_id, instance, email],
+  );
+  assert.equal(held.rows.length, 1);
+  assert.equal(held.rows[0].status, 'pending_payment');
+
+  const pay = () => {
+    const { session, payment_intent } = stripeFake.__completeCheckoutSession(
+      stripe_account_id,
+      created.session_id,
+    );
+    return signedWebhook({
+      id: `evt_${randomUUID()}`,
+      type: 'checkout.session.completed',
+      account: stripe_account_id,
+      data: {
+        object: {
+          id: session.id,
+          mode: 'payment',
+          status: 'complete',
+          amount_total: 2500,
+          payment_intent,
+          metadata: session.metadata,
+        },
+      },
+    });
+  };
+  assert.equal((await pay()).status, 200);
   const mail = await exactlyOneStaffEmail();
   assert.match(mail.subject, /^New booking: Pat Parent · Hitting Clinic · /);
   assert.equal(mail.replyTo, email);
@@ -1019,6 +1036,16 @@ test('walk-in class spot: hold → none; payment webhook → exactly one', { ski
   ]) {
     assert.ok(mail.text.includes(part), `staff email missing "${part}"`);
   }
+
+  // Redelivered under a new event id: the spot is already confirmed,
+  // so there is no second notification.
+  __clearSkippedEmails();
+  assert.equal((await pay()).status, 200);
+  await noStaffEmail();
+  const after = await privilegedPool.query(`SELECT status FROM class_bookings WHERE id = $1`, [
+    held.rows[0].id,
+  ]);
+  assert.equal(after.rows[0].status, 'confirmed');
 });
 
 // ============================================================
