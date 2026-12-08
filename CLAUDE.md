@@ -435,6 +435,19 @@ for /api). The apex and the platform console are never indexable.
 Platform-created facilities start private; raw INSERTs (seeds, test
 fixtures) default unlisted. Only the platform console changes it.
 
+### Tenant custom domain (migration 039)
+
+`tenants.custom_domain` — optional full hostname (Momentum:
+`app.momentumsportsny.com`) that resolves to the tenant like its
+subdomain host does. `lookupTenantByHost` (resolveTenant.js) is the one
+Host → tenant function, shared with crawlerPolicy. Links: `publicUrl`
+stays subdomain-keyed and sync; `lib/tenantDomains.js` holds a
+subdomain → domain map refreshed every 60s (and on console change).
+The subdomain host keeps working but is always noindex once a custom
+domain is set. Platform console only (`platform_set_custom_domain`,
+audited). The hostname must also be added to Railway + DNS —
+docs/CUSTOM_DOMAINS.md.
+
 ### Tenant resolution
 
 Subdomain-based. Middleware extracts tenant from request hostname,

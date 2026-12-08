@@ -10,8 +10,17 @@
 // The shape must match what resolveTenant parses back OUT of the Host
 // header ({subdomain}.{APP_HOSTNAME}), plus the Vite dev server port
 // in local dev.
+//
+// A facility with a custom domain (migration 039) gets its links on
+// that domain instead — resolveTenant resolves it via
+// tenants.custom_domain. Always https: a custom domain only exists on
+// a real deployment.
+
+import { customDomainFor } from './tenantDomains.js';
 
 export function tenantUrl(subdomain, path = '/') {
+  const customDomain = customDomainFor(subdomain);
+  if (customDomain) return `https://${customDomain}${path}`;
   const apex = process.env.APP_HOSTNAME || 'localhost';
   const protocol = process.env.NODE_ENV === 'production' ? 'https' : 'http';
   const port = apex === 'localhost' ? ':5173' : '';
