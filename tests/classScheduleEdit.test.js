@@ -519,14 +519,256 @@ test('PATCH with an earlier end_date cancels unbooked instances past it and keep
     );
     assert.equal(cb.rows[0].status, 'confirmed');
 
-    // Clearing end_date makes it open-ended again; nothing comes back.
+    // Clearing end_date makes it open-ended again, and the class the
+    // shortening cancelled comes back (it would otherwise be gone for
+    // good: generated_through already covers that week).
     const open = await patchSchedule(sched.id, { end_date: null });
-    assert.equal(open.status, 200);
     const openBody = await open.json();
+    assert.equal(open.status, 200, JSON.stringify(openBody));
     assert.equal(openBody.class_schedule.end_date, null);
     assert.deepEqual(openBody.cancelled, []);
     assert.deepEqual(openBody.kept_booked, []);
+    assert.deepEqual(dates(openBody.restored), ['2028-08-29']);
+    const after = await instancesOf(sched.id);
+    assert.equal(after.length, 5);
+    assert.ok(after.every((r) => r.cancelled_at === null), 'all five live again');
+    assert.equal(
+      after.find((r) => r.local_date === '2028-08-29').cancellation_reason,
+      null,
+    );
   } finally {
+    await dropSchedule(sched.id);
+  }
+});
+
+test("re-extending end_date restores only what the shortening cancelled, at the schedule's current time", { skip }, async () => {
+  // Tuesdays 15:00 — 9/5, 9/12, 9/19, 9/26.
+  const sched = await createSchedule({
+    day_of_week: 2,
+    start_time: '15:00',
+    start_date: '2028-09-05',
+    end_date: '2028-09-26',
+  });
+  let oneoffId;
+  try {
+    const before = await instancesOf(sched.id);
+    assert.equal(before.length, 4);
+
+    // The admin cancels 9/12 by hand — that one must stay cancelled.
+    const byHand = before.find((r) => r.local_date === '2028-09-12');
+    const cancelRes = await adminFetch(
+      `/api/admin/class-instances/${byHand.id}/cancel`,
+      { method: 'POST', body: JSON.stringify({ cancellation_reason: 'coach away' }) },
+    );
+    assert.equal(cancelRes.status, 200, await cancelRes.text());
+
+    // Shorten: 9/19 and 9/26 are cancelled by the schedule.
+    const cut = await (await patchSchedule(sched.id, { end_date: '2028-09-05' })).json();
+    assert.deepEqual(dates(cut.cancelled), ['2028-09-19', '2028-09-26']);
+
+    // While it is short the class moves to 16:30, and something else
+    // takes the cage on 9/26 at that time.
+    const moved = await patchSchedule(sched.id, { start_time: '16:30' });
+    assert.equal(moved.status, 200);
+    oneoffId = (
+      await privilegedPool.query(
+        `INSERT INTO class_instances
+           (tenant_id, offering_id, resource_id, start_time, end_time, capacity)
+         VALUES ($1, $2, $3, '2028-09-26T20:00:00Z', '2028-09-26T21:00:00Z', $4)
+         RETURNING id`,
+        [tenant_id, other_offering_id, resource_id, CLASS_CAPACITY],
+      )
+    ).rows[0].id;
+
+    // Extending part-way restores nothing past the new end.
+    const part = await (await patchSchedule(sched.id, { end_date: '2028-09-19' })).json();
+    assert.deepEqual(dates(part.restored), ['2028-09-19']);
+    assert.deepEqual(part.skipped_conflict, []);
+    assert.equal(iso(part.restored[0].start_time), '2028-09-19T20:30:00.000Z'); // 16:30 EDT
+
+    // Clearing it reaches 9/26, whose slot is now taken → reported.
+    const open = await (await patchSchedule(sched.id, { end_date: null })).json();
+    assert.deepEqual(open.restored, []);
+    assert.deepEqual(dates(open.skipped_conflict), ['2028-09-26']);
+    assert.equal(open.skipped_conflict[0].reason, 'resource_busy');
+
+    const rows = await instancesOf(sched.id);
+    const byDate = Object.fromEntries(rows.map((r) => [r.local_date, r]));
+    assert.equal(byDate['2028-09-19'].cancelled_at, null);
+    assert.equal(iso(byDate['2028-09-19'].start_time), '2028-09-19T20:30:00.000Z');
+    assert.ok(byDate['2028-09-12'].cancelled_at, 'hand-cancelled 9/12 stays cancelled');
+    assert.equal(byDate['2028-09-12'].cancellation_reason, 'coach away');
+    assert.ok(byDate['2028-09-26'].cancelled_at, '9/26 could not be put back');
+  } finally {
+    if (oneoffId) {
+      await privilegedPool.query(`DELETE FROM class_instances WHERE id = $1`, [oneoffId]);
+    }
+    await dropSchedule(sched.id);
+  }
+});
+
+// ============================================================
+// second edit after an instance was left behind
+// ============================================================
+
+test("an instance left on the old weekday is moved onto the schedule's weekday by a later edit", { skip }, async () => {
+  // Tuesdays 10:00 — 10/3, 10/10, 10/17 (2028).
+  const sched = await createSchedule({
+    day_of_week: 2,
+    start_time: '10:00',
+    start_date: '2028-10-03',
+    end_date: '2028-10-20',
+  });
+  try {
+    const before = await instancesOf(sched.id);
+    const booked = before.find((r) => r.local_date === '2028-10-10');
+    await bookSpot(booked.id);
+
+    // Tue → Thu: 10/10 is booked, so it stays on Tuesday.
+    const first = await (await patchSchedule(sched.id, { day_of_week: 4 })).json();
+    assert.deepEqual(dates(first.kept_booked), ['2028-10-10']);
+    assert.deepEqual(
+      first.updated.map((e) => e.new_date),
+      ['2028-10-05', '2028-10-19'],
+    );
+
+    // The booking goes away, then the admin only changes the time.
+    await privilegedPool.query(
+      `DELETE FROM class_bookings WHERE class_instance_id = $1`,
+      [booked.id],
+    );
+    const second = await patchSchedule(sched.id, { start_time: '11:00' });
+    const body = await second.json();
+    assert.equal(second.status, 200, JSON.stringify(body));
+    // The straggler lands on THURSDAY 10/12, not Tuesday 10/10 11:00.
+    assert.deepEqual(
+      body.updated.map((e) => [e.date, e.new_date]),
+      [
+        ['2028-10-05', '2028-10-05'],
+        ['2028-10-10', '2028-10-12'],
+        ['2028-10-19', '2028-10-19'],
+      ],
+    );
+    const rows = await instancesOf(sched.id);
+    assert.deepEqual(
+      rows.map((r) => iso(r.start_time)),
+      [
+        '2028-10-05T15:00:00.000Z', // 11:00 EDT
+        '2028-10-12T15:00:00.000Z',
+        '2028-10-19T15:00:00.000Z',
+      ],
+    );
+
+    // And a further weekday change (Thu → Fri) keeps every week on
+    // the schedule's day.
+    const third = await (await patchSchedule(sched.id, { day_of_week: 5 })).json();
+    assert.deepEqual(
+      third.updated.map((e) => e.new_date),
+      ['2028-10-06', '2028-10-13', '2028-10-20'],
+    );
+  } finally {
+    await dropSchedule(sched.id);
+  }
+});
+
+test('a class whose new slot is already in the past stays put and says why', { skip }, async () => {
+  // Tomorrow's class (tenant-local), moved to the weekday before it:
+  // within its own week that day is today, at 00:05 — already gone.
+  const local = (
+    await privilegedPool.query(
+      `SELECT ((now() AT TIME ZONE $1)::date + 1)::text AS d,
+              EXTRACT(dow FROM (now() AT TIME ZONE $1)::date + 1)::integer AS dow,
+              (now() AT TIME ZONE $1)::time < '00:10'::time AS too_early`,
+      [TZ],
+    )
+  ).rows[0];
+  if (local.dow === 0 || local.too_early) {
+    // Sunday starts the week (no earlier weekday to move to), and in
+    // the first minutes after local midnight 00:05 today isn't past.
+    return;
+  }
+  const sched = await createSchedule({
+    resource_id: sweep_resource_id,
+    day_of_week: local.dow,
+    start_time: '23:50',
+    start_date: local.d,
+    generate_through: local.d,
+  });
+  try {
+    const [inst] = await instancesOf(sched.id);
+    const res = await patchSchedule(sched.id, {
+      day_of_week: local.dow - 1,
+      start_time: '00:05',
+    });
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.deepEqual(body.updated, []);
+    assert.deepEqual(dates(body.skipped_conflict), [local.d]);
+    assert.equal(body.skipped_conflict[0].reason, 'new_time_already_passed');
+    const [afterInst] = await instancesOf(sched.id);
+    assert.equal(iso(afterInst.start_time), iso(inst.start_time));
+  } finally {
+    await dropSchedule(sched.id);
+  }
+});
+
+// ============================================================
+// generate / sweep vs. a concurrent edit
+// ============================================================
+
+test('generate and the sweep wait for an in-flight schedule edit and honour its result', { skip }, async () => {
+  const start = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+  const startDate = start.toISOString().slice(0, 10);
+  const sched = await createSchedule({
+    resource_id: sweep_resource_id,
+    day_of_week: start.getUTCDay(),
+    start_time: '05:00',
+    start_date: startDate,
+    generate_through: startDate,
+  });
+  // Stand-in for a PATCH that holds the schedule row lock mid-flight.
+  const editor = await privilegedPool.connect();
+  try {
+    await editor.query('BEGIN');
+    await editor.query(`SELECT id FROM class_schedules WHERE id = $1 FOR UPDATE`, [
+      sched.id,
+    ]);
+
+    let genDone = false;
+    const gen = adminFetch(`/api/admin/class-schedules/${sched.id}/generate`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }).then((r) => {
+      genDone = true;
+      return r;
+    });
+    let sweepDone = false;
+    const sweep = runHorizonSweep({ tenantId: tenant_id }).then((r) => {
+      sweepDone = true;
+      return r;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(genDone, false, 'generate must wait for the schedule lock');
+    assert.equal(sweepDone, false, 'the sweep must wait for the schedule lock');
+
+    // The edit pauses the schedule and commits.
+    await editor.query(`UPDATE class_schedules SET active = false WHERE id = $1`, [
+      sched.id,
+    ]);
+    await editor.query('COMMIT');
+
+    const genRes = await gen;
+    assert.equal(genRes.status, 409, 'generate sees the committed pause');
+    await sweep;
+    assert.equal(
+      (await instancesOf(sched.id)).length,
+      1,
+      'nothing was generated from a stale copy of the schedule',
+    );
+  } finally {
+    await editor.query('ROLLBACK').catch(() => {});
+    editor.release();
     await dropSchedule(sched.id);
   }
 });

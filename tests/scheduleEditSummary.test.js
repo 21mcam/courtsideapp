@@ -42,3 +42,41 @@ test('dates that did not move are listed by name, with the reason', () => {
       "Not moved because the new time isn't free: Tue, Jul 11.",
   );
 });
+
+test('a class skipped because its new time is already gone is not blamed on a clash', () => {
+  assert.equal(
+    scheduleEditSummary({
+      updated: [{ date: '2028-06-15' }],
+      kept_booked: [],
+      skipped_conflict: [
+        { date: '2028-06-08', reason: 'new_time_already_passed' },
+        { date: '2028-06-22', reason: 'resource_busy' },
+      ],
+      cancelled: [],
+    }),
+    'Schedule saved. 1 upcoming class moved to match. ' +
+      "Not moved because the new time isn't free: Thu, Jun 22. " +
+      'Not moved because the new time has already passed: Thu, Jun 8.',
+  );
+  // Only the passed kind → no mention of a clash at all.
+  assert.doesNotMatch(
+    scheduleEditSummary({
+      skipped_conflict: [{ date: '2028-06-08', reason: 'new_time_already_passed' }],
+    }),
+    /isn't free/,
+  );
+});
+
+test('classes put back by a later end date are listed', () => {
+  assert.equal(
+    scheduleEditSummary({
+      updated: [],
+      kept_booked: [],
+      skipped_conflict: [{ date: '2028-09-05', reason: 'not_bookable' }],
+      cancelled: [],
+      restored: [{ date: '2028-08-22' }, { date: '2028-08-29' }],
+    }),
+    'Schedule saved. 2 upcoming classes put back on the calendar: Tue, Aug 22, Tue, Aug 29. ' +
+      'Not put back because the class or its space is switched off: Tue, Sep 5.',
+  );
+});

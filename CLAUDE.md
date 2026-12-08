@@ -298,10 +298,16 @@ exclusively by `apply_credit_change`:
   future instances with no active class bookings move to match —
   per-instance SAVEPOINT, a resource conflict leaves that one as it
   was — while booked ones are never touched and are reported back
-  (`updated` / `kept_booked` / `skipped_conflict` / `cancelled`).
-  `active = false` is "Paused": no new instances from the sweep or
-  "Generate more", existing ones stay. A `day_of_week` change shifts
-  `start_date` and `generated_through` by the same number of days.
+  (`updated` / `kept_booked` / `skipped_conflict` / `cancelled` /
+  `restored`). Shortening `end_date` cancels unbooked instances past
+  it; pushing it later or clearing it puts back exactly those
+  (matched by their cancellation reason — hand-cancelled classes stay
+  cancelled). `active = false` is "Paused": no new instances from the
+  sweep or "Generate more", existing ones stay. A `day_of_week` change
+  moves each instance to the new weekday within its own Sun–Sat week
+  and shifts `start_date` and `generated_through` by the same number
+  of days. Generate and the sweep take the same schedule row lock as
+  the PATCH.
 
 ### Policies and rules
 
