@@ -59,6 +59,7 @@ import {
   createClassSchedule,
   listClassSchedules,
   generateClassSchedule,
+  updateClassSchedule,
 } from '../controllers/classSchedules.js';
 import {
   startOnboarding,
@@ -208,9 +209,11 @@ router.get('/class-instances/:id/roster', getClassInstanceRoster);
 
 // Class schedules + recurrence generator (Phase 4 slice 2).
 // POST creates the schedule and runs an initial generation pass;
-// /:id/generate extends the horizon for an existing schedule.
+// /:id/generate extends the horizon for an existing schedule; PATCH
+// edits or pauses one and moves its unbooked future instances.
 router.get('/class-schedules', listClassSchedules);
 router.post('/class-schedules', createClassSchedule);
+router.patch('/class-schedules/:id', updateClassSchedule);
 router.post('/class-schedules/:id/generate', generateClassSchedule);
 
 // Stripe Connect onboarding (Phase 5 slice 1) — admin starts the

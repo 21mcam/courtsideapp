@@ -289,7 +289,25 @@ exclusively by `apply_credit_change`:
 - **`class_instance`** — a single occurrence of a class offering.
   TBD next session.
 - **`class_booking`** — a person's spot in a class_instance. TBD.
-- **`class_schedule`** — recurrence rule for a class offering. TBD.
+- **`class_schedule`** — weekly recurrence rule for a class offering
+  (offering, resource, `day_of_week`, `start_time`, `start_date`,
+  optional `end_date`). The generator materializes `class_instance`
+  rows ~90 days ahead (`generated_through`; daily horizon sweep +
+  "Generate more"). Editable via `PATCH /api/admin/class-schedules/:id`
+  (time, day, resource, `end_date`, `active`; the offering is fixed):
+  future instances with no active class bookings move to match —
+  per-instance SAVEPOINT, a resource conflict leaves that one as it
+  was — while booked ones are never touched and are reported back
+  (`updated` / `kept_booked` / `skipped_conflict` / `cancelled` /
+  `restored`). Shortening `end_date` cancels unbooked instances past
+  it; pushing it later or clearing it puts back exactly those
+  (matched by their cancellation reason — hand-cancelled classes stay
+  cancelled). `active = false` is "Paused": no new instances from the
+  sweep or "Generate more", existing ones stay. A `day_of_week` change
+  moves each instance to the new weekday within its own Sun–Sat week
+  and shifts `start_date` and `generated_through` by the same number
+  of days. Generate and the sweep take the same schedule row lock as
+  the PATCH.
 
 ### Policies and rules
 

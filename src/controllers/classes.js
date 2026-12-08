@@ -251,70 +251,91 @@ export async function cancelClassInstance(req, res, next) {
         .json({ error: 'class instance is already cancelled' });
     }
 
-    // Pull the roster of non-cancelled bookings BEFORE we update them
-    // — we need to refund member credits one-by-one through
-    // apply_credit_change. customers (no member_id) just get cancelled;
-    // payment refunds via Stripe land with phase 5.
-    const rosterRes = await db.query(
-      `SELECT id, member_id, credit_cost_charged
-         FROM class_bookings
-        WHERE tenant_id = $1 AND class_instance_id = $2 AND status <> 'cancelled'`,
-      [tenant.id, id],
-    );
-
-    // Cancel the instance.
-    await db.query(
-      `UPDATE class_instances
-          SET cancelled_at = now(),
-              cancellation_reason = $1,
-              cancelled_by_user_id = $2
-        WHERE tenant_id = $3 AND id = $4`,
-      [reason, user.user_id, tenant.id, id],
-    );
-
-    // Cancel each roster row + refund member credits.
-    let refunded_count = 0;
-    for (const row of rosterRes.rows) {
-      await db.query(
-        `UPDATE class_bookings
-            SET status = 'cancelled',
-                cancelled_at = now(),
-                cancelled_by_type = 'admin',
-                cancelled_by_user_id = $1,
-                cancellation_reason = $2
-          WHERE tenant_id = $3 AND id = $4`,
-        [
-          user.user_id,
-          reason ?? 'class instance cancelled',
-          tenant.id,
-          row.id,
-        ],
-      );
-      if (row.member_id && row.credit_cost_charged > 0) {
-        // 100% refund — admin-initiated cancel.
-        await db.query(
-          `SELECT entry_id FROM apply_credit_change(
-             $1, $2, $3, 'booking_refund', NULL, $4, NULL, $5
-           )`,
-          [
-            tenant.id,
-            row.member_id,
-            row.credit_cost_charged,
-            user.user_id,
-            row.id,
-          ],
-        );
-        refunded_count += 1;
-      }
-    }
+    const { roster_cancelled, members_refunded } = await cancelInstanceWithRoster({
+      db,
+      tenant,
+      userId: user.user_id,
+      id,
+      reason,
+    });
 
     res.json({
       class_instance_id: id,
       cancelled_at: new Date().toISOString(),
-      roster_cancelled: rosterRes.rows.length,
-      members_refunded: refunded_count,
+      roster_cancelled,
+      members_refunded,
     });
   } catch (err) {
     next(err);
   }
+}
+
+// The one cancel path for a class instance: marks it cancelled, then
+// cancels every non-cancelled roster row and refunds member credits.
+// Shared by the admin cancel endpoint above and the class_schedule
+// edit (end_date shortening) in classSchedules.js. Caller supplies a
+// transaction-bound db and has already checked the instance exists
+// and isn't cancelled.
+export async function cancelInstanceWithRoster({ db, tenant, userId, id, reason }) {
+  // Pull the roster of non-cancelled bookings BEFORE we update them
+  // — we need to refund member credits one-by-one through
+  // apply_credit_change. customers (no member_id) just get cancelled;
+  // payment refunds via Stripe land with phase 5.
+  const rosterRes = await db.query(
+    `SELECT id, member_id, credit_cost_charged
+       FROM class_bookings
+      WHERE tenant_id = $1 AND class_instance_id = $2 AND status <> 'cancelled'`,
+    [tenant.id, id],
+  );
+
+  // Cancel the instance.
+  await db.query(
+    `UPDATE class_instances
+        SET cancelled_at = now(),
+            cancellation_reason = $1,
+            cancelled_by_user_id = $2
+      WHERE tenant_id = $3 AND id = $4`,
+    [reason, userId, tenant.id, id],
+  );
+
+  // Cancel each roster row + refund member credits.
+  let refunded_count = 0;
+  for (const row of rosterRes.rows) {
+    await db.query(
+      `UPDATE class_bookings
+          SET status = 'cancelled',
+              cancelled_at = now(),
+              cancelled_by_type = 'admin',
+              cancelled_by_user_id = $1,
+              cancellation_reason = $2
+        WHERE tenant_id = $3 AND id = $4`,
+      [
+        userId,
+        reason ?? 'class instance cancelled',
+        tenant.id,
+        row.id,
+      ],
+    );
+    if (row.member_id && row.credit_cost_charged > 0) {
+      // 100% refund — admin-initiated cancel.
+      await db.query(
+        `SELECT entry_id FROM apply_credit_change(
+           $1, $2, $3, 'booking_refund', NULL, $4, NULL, $5
+         )`,
+        [
+          tenant.id,
+          row.member_id,
+          row.credit_cost_charged,
+          userId,
+          row.id,
+        ],
+      );
+      refunded_count += 1;
+    }
+  }
+
+  return {
+    roster_cancelled: rosterRes.rows.length,
+    members_refunded: refunded_count,
+  };
 }
