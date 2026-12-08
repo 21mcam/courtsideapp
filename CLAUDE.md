@@ -281,6 +281,22 @@ exclusively by `apply_credit_change`:
   offerings). `staffSlotConflict()` is the shared blackout /
   overlap / class check for create + reschedule. Cancel responses
   split `stripe_refund_due_cents` from `in_person_refund_due_cents`.
+- **staff notifications** (migration 039) — an optional email TO the
+  facility when a customer or member (never staff) books, moves or
+  cancels. One address, `tenants.staff_notification_email` (view +
+  SECURITY DEFINER setter, the 019/020/029 pattern); NULL = off, no
+  fallback to `reply_to_email`, no per-admin setting. Edited in
+  Settings next to reply-to (`/api/admin/staff-notification-email`).
+  ONE entry point, `notifyStaffOfBooking` in `src/services/email.js`:
+  every customer/member write path (rental or class spot) calls it
+  AFTER commit, passing `actor` = `req.user`, or null where there is
+  no login (Stripe webhook, manage-token link). It drops the send when
+  the actor has an `admin_id` (a dual-role admin+member counts as
+  staff), when the address is NULL, or when the tenant is
+  billing-locked. Walk-ins notify from the payment webhook only — a
+  `pending_payment` hold emails nobody. Reply-to is the customer's
+  own address. A new self-serve write path needs the hook; a staff
+  route must not call it (or must pass the staff actor).
 - **import provenance** — `bookings.external_source` /
   `external_id` (migration 031). Set only by the Momentum importer
   (`scripts/migration/`); the loader's idempotency key for rerun-safe

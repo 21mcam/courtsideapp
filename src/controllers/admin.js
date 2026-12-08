@@ -957,6 +957,44 @@ export async function updateTenantReplyTo(req, res, next) {
   }
 }
 
+// GET/PUT /api/admin/staff-notification-email — where the facility is
+// emailed when a customer or member (never staff) books, moves or
+// cancels (migration 039). null (or '') turns the feature off; there
+// is no fallback to reply_to_email.
+//
+// The GET exists because, unlike reply_to_email, this address is NOT
+// on the public GET /api/tenant — it's an internal inbox, and nothing
+// customer-facing needs it. req.tenant (tenant_lookup) already
+// carries the value; undefined until 039 is applied → null.
+const staffNotificationSchema = z.object({
+  staff_notification_email: z.preprocess(
+    (v) => (v === '' ? null : v),
+    z.string().email().toLowerCase().trim().nullable(),
+  ),
+});
+
+export function getStaffNotificationEmail(req, res) {
+  res.json({
+    staff_notification_email: req.tenant.staff_notification_email ?? null,
+  });
+}
+
+export async function updateStaffNotificationEmail(req, res, next) {
+  try {
+    const parsed = staffNotificationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'invalid notification email' });
+    }
+    await req.db.query('SELECT set_tenant_staff_notification_email($1, $2)', [
+      req.tenant.id,
+      parsed.data.staff_notification_email,
+    ]);
+    res.json({ staff_notification_email: parsed.data.staff_notification_email });
+  } catch (err) {
+    next(err);
+  }
+}
+
 // PUT /api/admin/business-info — the tenant's public-page identity
 // (migration 029): structured address (state is a validated 2-letter
 // enum — never free text, that's how "new york,ny" happened on the

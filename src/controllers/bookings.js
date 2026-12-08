@@ -46,6 +46,7 @@ import { z } from 'zod';
 import {
   sendBookingConfirmation,
   sendBookingCancellation,
+  notifyStaffOfBooking,
 } from '../services/email.js';
 import {
   getAdvancePolicy,
@@ -56,6 +57,13 @@ import {
   WAIVER_REQUIRED_CODE,
 } from './waivers.js';
 import { dependentIdSchema, participantName, resolveDependent } from '../lib/dependents.js';
+
+// "Casey Member" for the staff notification's Who line; null when the
+// member row is somehow missing. Shared with the class-booking flow.
+export function memberFullName(member) {
+  if (!member) return null;
+  return [member.first_name, member.last_name].filter(Boolean).join(' ') || null;
+}
 
 // Enforce plans.allowed_categories for a member booking. Returns null
 // when the booking may proceed, or { plan_name, category } when the
@@ -404,7 +412,7 @@ export async function createMemberBooking(req, res, next) {
       // only); the send itself never does (CLAUDE.md).
       // TODO: outbox for reliability-critical delivery.
       const contactRes = await db.query(
-        `SELECT email, first_name FROM members
+        `SELECT email, first_name, last_name, phone FROM members
           WHERE tenant_id = $1 AND id = $2`,
         [tenant.id, member_id],
       );
@@ -425,6 +433,26 @@ export async function createMemberBooking(req, res, next) {
           );
         });
       }
+      // Tell the facility too (migration 039) — same post-commit
+      // timing. The helper no-ops unless the tenant turned staff
+      // notifications on, and for staff who are also members.
+      res.on('finish', () => {
+        if (res.statusCode >= 400) return;
+        notifyStaffOfBooking({
+          tenant,
+          actor: user,
+          event: 'booked',
+          source: 'member',
+          personName: memberFullName(contact),
+          personEmail: contact?.email ?? null,
+          personPhone: contact?.phone ?? null,
+          participantName: participantName(who.dependent),
+          offeringName: offering.name,
+          resourceName: resource_name,
+          startTime: booking.start_time,
+          creditCost: offering.credit_cost,
+        });
+      });
 
       res.status(201).json({ booking, ledger_entry_id: entry_id, balance_after });
     } catch (err) {
@@ -478,10 +506,13 @@ export async function cancelMemberBooking(req, res, next) {
               b.cancelled_at,
               b.customer_first_name, b.customer_email,
               o.name AS offering_name,
-              r.name AS resource_name
+              r.name AS resource_name,
+              d.first_name AS dependent_first_name,
+              d.last_name AS dependent_last_name
          FROM bookings b
          JOIN offerings o ON o.tenant_id = b.tenant_id AND o.id = b.offering_id
          JOIN resources r ON r.tenant_id = b.tenant_id AND r.id = b.resource_id
+    LEFT JOIN dependents d ON d.tenant_id = b.tenant_id AND d.id = b.dependent_id
         WHERE b.tenant_id = $1 AND b.id = $2`,
       [tenant.id, id],
     );
@@ -598,15 +629,43 @@ export async function cancelMemberBooking(req, res, next) {
     // TODO: outbox for reliability-critical delivery.
     let emailTo = booking.customer_email;
     let emailName = booking.customer_first_name;
+    let memberContact = null;
     if (booking.member_id) {
       const contactRes = await db.query(
-        `SELECT email, first_name FROM members
+        `SELECT email, first_name, last_name, phone FROM members
           WHERE tenant_id = $1 AND id = $2`,
         [tenant.id, booking.member_id],
       );
-      emailTo = contactRes.rows[0]?.email ?? null;
-      emailName = contactRes.rows[0]?.first_name ?? null;
+      memberContact = contactRes.rows[0] ?? null;
+      emailTo = memberContact?.email ?? null;
+      emailName = memberContact?.first_name ?? null;
     }
+    // Tell the facility when a MEMBER cancels their own booking
+    // (migration 039). This endpoint also serves admins: the helper
+    // drops the notification when the caller has an admin_id — the
+    // same isAdmin test that stamps cancelled_by_type above — because
+    // staff already know what they just did. Non-admins can only reach
+    // this point for their own member booking, so source is 'member'.
+    res.on('finish', () => {
+      if (res.statusCode >= 400) return;
+      notifyStaffOfBooking({
+        tenant,
+        actor: user,
+        event: 'cancelled',
+        source: 'member',
+        personName: memberFullName(memberContact),
+        personEmail: memberContact?.email ?? null,
+        personPhone: memberContact?.phone ?? null,
+        participantName: booking.dependent_first_name
+          ? `${booking.dependent_first_name} ${booking.dependent_last_name}`
+          : null,
+        offeringName: booking.offering_name,
+        resourceName: booking.resource_name,
+        startTime: booking.start_time,
+        creditCost: booking.credit_cost_charged,
+        refundCredits,
+      });
+    });
     if (emailTo) {
       const to = emailTo;
       const recipientName = emailName;

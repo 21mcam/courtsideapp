@@ -21,6 +21,8 @@ import {
   createAdminBooking,
   updateTenantTheme,
   updateTenantReplyTo,
+  getStaffNotificationEmail,
+  updateStaffNotificationEmail,
   updateTenantBusinessInfo,
 } from '../controllers/admin.js';
 import {
@@ -157,6 +159,12 @@ router.put('/theme', updateTenantTheme);
 
 // Transactional-email reply-to address (admin Settings page)
 router.put('/reply-to-email', updateTenantReplyTo);
+
+// Staff booking notifications (admin Settings page, migration 039):
+// the facility's own inbox for "someone just booked / moved /
+// cancelled". Blank = off.
+router.get('/staff-notification-email', getStaffNotificationEmail);
+router.put('/staff-notification-email', updateStaffNotificationEmail);
 
 // Business info for the public booking page (admin Settings page):
 // structured address, phone, Google rating/reviews, GA4 id.

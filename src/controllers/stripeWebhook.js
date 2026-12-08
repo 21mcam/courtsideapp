@@ -27,8 +27,9 @@ import {
   sendMemberWelcome,
   sendPackReceipt,
   buildManageUrl,
+  notifyStaffOfBooking,
 } from '../services/email.js';
-import { hashManageToken } from './customerBookings.js';
+import { hashManageToken, customerFullName } from './customerBookings.js';
 
 export async function handleStripeWebhook(req, res, next) {
   try {
@@ -647,7 +648,8 @@ async function handleCustomerBookingPaid(session, accountId) {
             AND id = $5
             AND status = 'pending_payment'
           RETURNING id, offering_id, resource_id, start_time,
-                    customer_first_name, customer_email, customer_note,
+                    customer_first_name, customer_last_name,
+                    customer_email, customer_phone, customer_note,
                     amount_paid_cents`,
         [
           session.amount_total ?? 0,
@@ -705,6 +707,23 @@ async function handleCustomerBookingPaid(session, accountId) {
       }).catch((err) =>
         console.error('[email] walk-in booking confirmation send failed:', err),
       );
+      // The facility hears about a walk-in HERE and only here — when
+      // the money has landed (migration 039). The pending_payment
+      // hold created at checkout never notifies, so an abandoned
+      // checkout sends staff nothing.
+      notifyStaffOfBooking({
+        tenant: tenantCtx,
+        event: 'booked',
+        source: 'walk_in',
+        personName: customerFullName(confirmed),
+        personEmail: confirmed.customer_email,
+        personPhone: confirmed.customer_phone,
+        offeringName: confirmed.offering_name,
+        resourceName: confirmed.resource_name,
+        startTime: confirmed.start_time,
+        amountPaidCents: confirmed.amount_paid_cents,
+        customerNote: confirmed.customer_note,
+      });
     }
   }
 }
@@ -747,7 +766,8 @@ async function handleCustomerClassBookingPaid(session, accountId) {
         WHERE tenant_id = $3
           AND id = $4
           AND status = 'pending_payment'
-        RETURNING id, class_instance_id, customer_first_name, customer_email,
+        RETURNING id, class_instance_id, customer_first_name,
+                  customer_last_name, customer_email, customer_phone,
                   amount_paid_cents`,
       [session.amount_total ?? 0, session.payment_intent ?? null, tenantIdFromAcct, classBookingId],
     );
@@ -790,6 +810,20 @@ async function handleCustomerClassBookingPaid(session, accountId) {
       }).catch((err) =>
         console.error('[email] walk-in class confirmation send failed:', err),
       );
+      // Same rule as the rental path above: staff hear about a paid
+      // class spot, never about a pending_payment hold.
+      notifyStaffOfBooking({
+        tenant: tenantCtx,
+        event: 'booked',
+        source: 'walk_in',
+        personName: customerFullName(confirmed),
+        personEmail: confirmed.customer_email,
+        personPhone: confirmed.customer_phone,
+        offeringName: confirmed.offering_name,
+        resourceName: confirmed.resource_name,
+        startTime: confirmed.start_time,
+        amountPaidCents: confirmed.amount_paid_cents,
+      });
     }
   }
 }
