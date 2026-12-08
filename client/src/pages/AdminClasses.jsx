@@ -2,7 +2,8 @@
 //
 // Three sections on one page:
 //   1. Schedules — list of recurring schedules with "Generate more"
-//      button to extend horizon. Inline "New schedule" form below.
+//      button to extend horizon, Edit (same form as "New schedule",
+//      offering fixed) and Pause / Resume.
 //   2. Instances — calendar of upcoming class instances. Click a row
 //      to expand its roster (members + customers + status). Cancel
 //      instance button cascades to roster + refunds members.
@@ -35,6 +36,7 @@ import {
   formatSlotLocal,
   timeShort,
   memberBookingName,
+  scheduleEditSummary,
 } from '../format.js';
 
 const DOW_OPTIONS = [0, 1, 2, 3, 4, 5, 6];
@@ -136,6 +138,8 @@ async function handle(res) {
 
 function SchedulesSection({ schedules, classOfferings, activeResources, onChanged }) {
   const [showForm, setShowForm] = useState(false);
+  // The schedule being edited (reuses the create form), or null.
+  const [editing, setEditing] = useState(null);
 
   return (
     <Card
@@ -151,18 +155,28 @@ function SchedulesSection({ schedules, classOfferings, activeResources, onChange
         </>
       }
       actions={
-        <Button size="sm" variant="secondary" onClick={() => setShowForm((v) => !v)}>
-          {showForm ? 'Cancel' : 'New schedule'}
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            if (editing) setEditing(null);
+            else setShowForm((v) => !v);
+          }}
+        >
+          {showForm || editing ? 'Cancel' : 'New schedule'}
         </Button>
       }
     >
-      {showForm && (
+      {(showForm || editing) && (
         <div className="border-b border-slate-200 px-5 py-4">
           <ScheduleForm
+            key={editing?.id ?? 'new'}
+            schedule={editing}
             classOfferings={classOfferings}
             activeResources={activeResources}
             onSubmitted={(msg) => {
               setShowForm(false);
+              setEditing(null);
               onChanged(msg);
             }}
           />
@@ -186,7 +200,7 @@ function SchedulesSection({ schedules, classOfferings, activeResources, onChange
                 <th className="px-4 py-3">When</th>
                 <th className="px-4 py-3">Range</th>
                 <th className="px-4 py-3">Generated</th>
-                <th className="px-4 py-3">Active</th>
+                <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3">Actions</th>
               </tr>
             </thead>
@@ -195,6 +209,10 @@ function SchedulesSection({ schedules, classOfferings, activeResources, onChange
                 <ScheduleRow
                   key={s.id}
                   schedule={s}
+                  onEdit={() => {
+                    setShowForm(false);
+                    setEditing(s);
+                  }}
                   onChanged={onChanged}
                 />
               ))}
@@ -206,8 +224,31 @@ function SchedulesSection({ schedules, classOfferings, activeResources, onChange
   );
 }
 
-function ScheduleRow({ schedule, onChanged }) {
+function ScheduleRow({ schedule, onEdit, onChanged }) {
   const [busy, setBusy] = useState(false);
+
+  // Pause = stop adding new classes; the ones already on the calendar
+  // stay. Resume turns generation back on.
+  async function setActive(active) {
+    setBusy(true);
+    try {
+      const res = await api(`/api/admin/class-schedules/${schedule.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      onChanged(
+        active
+          ? 'Schedule resumed. New classes will be added again.'
+          : 'Schedule paused. No new classes will be added; the ones already on the calendar stay.',
+      );
+    } catch (err) {
+      onChanged(`${active ? 'Resume' : 'Pause'} failed: ${err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function generateMore() {
     setBusy(true);
@@ -251,28 +292,74 @@ function ScheduleRow({ schedule, onChanged }) {
         <span className="text-slate-400">({schedule.active_instance_count})</span>
       </td>
       <td className="px-4 py-3 text-sm">
-        <Badge tone={schedule.active ? 'success' : 'neutral'}>
-          {schedule.active ? 'active' : 'inactive'}
+        <Badge tone={schedule.active ? 'success' : 'warning'}>
+          {schedule.active ? 'Active' : 'Paused'}
         </Badge>
       </td>
-      <td className="px-4 py-3 text-sm">
-        <Button size="sm" variant="secondary" onClick={generateMore} disabled={busy}>
-          {busy ? 'generating…' : 'Generate more'}
-        </Button>
+      <td className="px-4 py-3 text-sm whitespace-nowrap">
+        <div className="flex gap-2">
+          <Button size="sm" variant="secondary" onClick={onEdit} disabled={busy}>
+            Edit
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setActive(!schedule.active)}
+            disabled={busy}
+          >
+            {schedule.active ? 'Pause' : 'Resume'}
+          </Button>
+          {schedule.active && (
+            <Button size="sm" variant="secondary" onClick={generateMore} disabled={busy}>
+              Generate more
+            </Button>
+          )}
+        </div>
       </td>
     </tr>
   );
 }
 
-function ScheduleForm({ classOfferings, activeResources, onSubmitted }) {
-  const [offering_id, setOfferingId] = useState('');
-  const [resource_id, setResourceId] = useState('');
-  const [day_of_week, setDow] = useState(2);
-  const [start_time, setStartTime] = useState('18:00');
+// Create form, and — when `schedule` is passed — the edit form. In
+// edit mode the offering is shown read-only (a schedule's offering
+// can't change) and there's no start date: the server keeps the first
+// class date in step with the day of week.
+function ScheduleForm({ schedule = null, classOfferings, activeResources, onSubmitted }) {
+  const editing = schedule !== null;
+  const [offering_id, setOfferingId] = useState(schedule?.offering_id ?? '');
+  const [resource_id, setResourceId] = useState(schedule?.resource_id ?? '');
+  const [day_of_week, setDow] = useState(schedule?.day_of_week ?? 2);
+  const [start_time, setStartTime] = useState(
+    schedule ? timeShort(schedule.start_time) : '18:00',
+  );
   const [start_date, setStartDate] = useState('');
-  const [end_date, setEndDate] = useState('');
+  const [end_date, setEndDate] = useState(
+    schedule?.end_date ? String(schedule.end_date).slice(0, 10) : '',
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+
+  async function submitEdit() {
+    // Send only what the admin actually changed, so an untouched end
+    // date is never re-applied to classes that moved.
+    const changes = {};
+    if (resource_id !== schedule.resource_id) changes.resource_id = resource_id;
+    if (day_of_week !== schedule.day_of_week) changes.day_of_week = day_of_week;
+    if (start_time !== timeShort(schedule.start_time)) changes.start_time = start_time;
+    const oldEnd = schedule.end_date ? String(schedule.end_date).slice(0, 10) : '';
+    if (end_date !== oldEnd) changes.end_date = end_date || null;
+    if (Object.keys(changes).length === 0) {
+      onSubmitted(null);
+      return;
+    }
+    const res = await api(`/api/admin/class-schedules/${schedule.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(changes),
+    });
+    const respBody = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(respBody.error || `HTTP ${res.status}`);
+    onSubmitted(scheduleEditSummary(respBody));
+  }
 
   async function submit(e) {
     e.preventDefault();
@@ -280,6 +367,10 @@ function ScheduleForm({ classOfferings, activeResources, onSubmitted }) {
     setError(null);
     setSubmitting(true);
     try {
+      if (editing) {
+        await submitEdit();
+        return;
+      }
       const body = {
         offering_id,
         resource_id,
@@ -311,20 +402,26 @@ function ScheduleForm({ classOfferings, activeResources, onSubmitted }) {
         </div>
       )}
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Offering">
-          <Select
-            required
-            value={offering_id}
-            onChange={(e) => setOfferingId(e.target.value)}
-          >
-            <option value="">— pick an offering —</option>
-            {classOfferings.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name} · cap {o.capacity}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        {editing ? (
+          <Field label="Offering" hint="Can't be changed. Pause this schedule and create a new one instead.">
+            <Input readOnly disabled value={schedule.offering_name ?? ''} />
+          </Field>
+        ) : (
+          <Field label="Offering">
+            <Select
+              required
+              value={offering_id}
+              onChange={(e) => setOfferingId(e.target.value)}
+            >
+              <option value="">— pick an offering —</option>
+              {classOfferings.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name} · cap {o.capacity}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
         <Field label="Resource">
           <Select
             required
@@ -332,6 +429,12 @@ function ScheduleForm({ classOfferings, activeResources, onSubmitted }) {
             onChange={(e) => setResourceId(e.target.value)}
           >
             <option value="">— pick a resource —</option>
+            {/* A schedule can sit on a resource that has since been
+                deactivated; keep it selectable so the form opens on
+                the truth. */}
+            {editing && !activeResources.some((r) => r.id === schedule.resource_id) && (
+              <option value={schedule.resource_id}>{schedule.resource_name}</option>
+            )}
             {activeResources.map((r) => (
               <option key={r.id} value={r.id}>
                 {r.name}
@@ -359,14 +462,16 @@ function ScheduleForm({ classOfferings, activeResources, onSubmitted }) {
             onChange={(e) => setStartTime(e.target.value)}
           />
         </Field>
-        <Field label="Start date" hint="Must match day of week">
-          <Input
-            required
-            type="date"
-            value={start_date}
-            onChange={(e) => setStartDate(e.target.value)}
-          />
-        </Field>
+        {!editing && (
+          <Field label="Start date" hint="Must match day of week">
+            <Input
+              required
+              type="date"
+              value={start_date}
+              onChange={(e) => setStartDate(e.target.value)}
+            />
+          </Field>
+        )}
         <Field label="End date" hint="Optional, blank = open-ended">
           <Input
             type="date"
@@ -375,9 +480,21 @@ function ScheduleForm({ classOfferings, activeResources, onSubmitted }) {
           />
         </Field>
       </div>
+      {editing && (
+        <p className="text-xs text-slate-500">
+          Upcoming classes nobody has booked move to match. Classes with
+          bookings stay as they are — you&apos;ll get a list after saving.
+        </p>
+      )}
       <div className="flex justify-end">
         <Button type="submit" disabled={submitting}>
-          {submitting ? 'creating…' : 'Create schedule'}
+          {editing
+            ? submitting
+              ? 'saving…'
+              : 'Save changes'
+            : submitting
+              ? 'creating…'
+              : 'Create schedule'}
         </Button>
       </div>
     </form>

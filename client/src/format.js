@@ -232,3 +232,45 @@ export function memberBookingName(b) {
   }
   return member;
 }
+
+// 'YYYY-MM-DD' calendar date → 'Tue, Jun 13'. A plain date has no
+// timezone, so pin the formatter to UTC or it shifts a day for any
+// viewer west of Greenwich.
+export function formatDayShort(isoDate) {
+  if (!isoDate) return '';
+  return new Date(`${String(isoDate).slice(0, 10)}T00:00:00Z`).toLocaleDateString(
+    'en-US',
+    { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' },
+  );
+}
+
+// Plain-language result of saving a class schedule edit (the PATCH
+// /api/admin/class-schedules/:id response). Says what moved, and
+// names every date that did NOT do what the admin asked — those are
+// the ones they have to sort out by hand.
+export function scheduleEditSummary(body) {
+  const days = (list) => (list ?? []).map((e) => formatDayShort(e.date)).join(', ');
+  const count = (list) => (list ?? []).length;
+  const classes = (n) => `${n} upcoming class${n === 1 ? '' : 'es'}`;
+
+  const parts = ['Schedule saved.'];
+  if (count(body.updated) > 0) {
+    parts.push(`${classes(count(body.updated))} moved to match.`);
+  }
+  if (count(body.cancelled) > 0) {
+    parts.push(
+      `${classes(count(body.cancelled))} after the new end date cancelled: ${days(body.cancelled)}.`,
+    );
+  }
+  if (count(body.kept_booked) > 0) {
+    parts.push(
+      `Left as they were because people are booked: ${days(body.kept_booked)}.`,
+    );
+  }
+  if (count(body.skipped_conflict) > 0) {
+    parts.push(
+      `Not moved because the new time isn't free: ${days(body.skipped_conflict)}.`,
+    );
+  }
+  return parts.join(' ');
+}

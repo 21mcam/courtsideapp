@@ -27,6 +27,7 @@
 import { z } from 'zod';
 
 import { pool } from '../db/pool.js';
+import { cancelInstanceWithRoster } from './classes.js';
 
 // ---------- helpers ----------
 
@@ -61,6 +62,16 @@ function defaultHorizon(fromIso) {
 function dateAfter(iso) {
   const ms = Date.parse(`${iso}T00:00:00Z`) + 24 * 60 * 60 * 1000;
   const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${dd}`;
+}
+
+// Calendar-date shift (YYYY-MM-DD ± n days). Same UTC trick as above:
+// these are dates, not instants.
+function addDays(iso, n) {
+  const d = new Date(Date.parse(`${iso}T00:00:00Z`) + n * 24 * 60 * 60 * 1000);
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(d.getUTCDate()).padStart(2, '0');
@@ -303,6 +314,311 @@ export async function listClassSchedules(req, res, next) {
       [req.tenant.id],
     );
     res.json({ class_schedules: result.rows });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ---------- PATCH /api/admin/class-schedules/:id ----------
+//
+// Edit or pause a schedule. Body: any of start_time, day_of_week,
+// resource_id, end_date (null = open-ended), active. The offering is
+// fixed for the life of a schedule — the composite FK on
+// class_instances (tenant_id, class_schedule_id, offering_id) forbids
+// drift — so an offering_id change is a 400.
+//
+// Already-generated instances: only FUTURE, non-cancelled ones are
+// considered. Past and in-progress instances are history; cancelled
+// ones stay cancelled.
+//   * nobody booked   → moved in place to the new day/time/resource.
+//                       If the move hits the resource-overlap
+//                       exclusion (23P01) the instance stays where it
+//                       was and is reported under skipped_conflict.
+//   * someone booked  → left exactly as it is, reported under
+//                       kept_booked. No emails, no refunds, no moves —
+//                       the admin sorts those out by hand.
+//   * end_date pulled earlier → unbooked instances after it are
+//                       cancelled through cancelInstanceWithRoster
+//                       (the same path as the admin cancel button);
+//                       booked ones are kept and reported.
+//   * active=false    → pause: /generate and the daily horizon sweep
+//                       both skip inactive schedules. Existing
+//                       instances are NOT cancelled. active=true
+//                       resumes.
+//
+// A day_of_week change moves each instance within its own week
+// (Tue → Thu = +2 days, Thu → Tue = -2 days) and shifts start_date and
+// generated_through by the same number of days: start_date has to
+// stay on the schedule's weekday (table CHECK), and generated_through
+// has to stay week-aligned or the next generate pass would create a
+// second class in a week whose instance was kept.
+//
+// Times are computed in SQL — (local date + start_time) AT TIME ZONE
+// tenant tz — exactly like the generator, so a 6pm class stays 6pm on
+// both sides of a DST change. Each instance keeps its own length.
+
+const updateSchema = z.object({
+  resource_id: z.string().uuid().optional(),
+  day_of_week: z.number().int().min(0).max(6).optional(),
+  start_time: z
+    .string()
+    .regex(/^\d{2}:\d{2}(:\d{2})?$/, 'start_time must be HH:MM or HH:MM:SS')
+    .optional(),
+  end_date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'end_date must be YYYY-MM-DD')
+    .nullable()
+    .optional(),
+  active: z.boolean().optional(),
+});
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const SCHEDULE_COLUMNS = `id, offering_id, resource_id, day_of_week,
+                   start_time, start_date, end_date, generated_through,
+                   active, created_at, updated_at`;
+
+export async function updateClassSchedule(req, res, next) {
+  try {
+    const parsed = updateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res
+        .status(400)
+        .json({ error: 'invalid input', details: parsed.error.flatten() });
+    }
+    const patch = parsed.data;
+    const { tenant, db, user } = req;
+    const id = req.params.id;
+
+    if (!UUID_RE.test(id)) {
+      return res.status(404).json({ error: 'class schedule not found' });
+    }
+
+    // Lock the schedule so two edits can't interleave their instance
+    // moves.
+    const schedRes = await db.query(
+      `SELECT ${SCHEDULE_COLUMNS}
+         FROM class_schedules
+        WHERE tenant_id = $1 AND id = $2
+          FOR UPDATE`,
+      [tenant.id, id],
+    );
+    if (schedRes.rows.length === 0) {
+      return res.status(404).json({ error: 'class schedule not found' });
+    }
+    const current = schedRes.rows[0];
+
+    if (
+      req.body?.offering_id !== undefined &&
+      req.body.offering_id !== current.offering_id
+    ) {
+      return res.status(400).json({
+        error:
+          "a schedule's offering cannot be changed; pause this schedule and create a new one for the other offering",
+      });
+    }
+    if (Object.keys(patch).length === 0) {
+      return res.status(400).json({ error: 'nothing to update' });
+    }
+
+    const nextDow = patch.day_of_week ?? current.day_of_week;
+    const nextStartTime = patch.start_time ?? current.start_time;
+    const nextResource = patch.resource_id ?? current.resource_id;
+    const nextEndDate =
+      patch.end_date !== undefined
+        ? patch.end_date
+        : current.end_date && toIsoDate(current.end_date);
+    const nextActive = patch.active ?? current.active;
+
+    const dayDelta = nextDow - current.day_of_week;
+    const nextStartDate = addDays(toIsoDate(current.start_date), dayDelta);
+    if (nextEndDate && nextEndDate < nextStartDate) {
+      return res.status(400).json({
+        error: `end_date must be on or after the schedule's first class date (${nextStartDate})`,
+      });
+    }
+
+    let schedule;
+    try {
+      const r = await db.query(
+        `UPDATE class_schedules
+            SET resource_id = $3,
+                day_of_week = $4,
+                start_time = $5,
+                end_date = $6,
+                active = $7,
+                start_date = start_date + $8::integer,
+                generated_through = generated_through + $8::integer
+          WHERE tenant_id = $1 AND id = $2
+          RETURNING ${SCHEDULE_COLUMNS}`,
+        [
+          tenant.id,
+          id,
+          nextResource,
+          nextDow,
+          nextStartTime,
+          nextEndDate ?? null,
+          nextActive,
+          dayDelta,
+        ],
+      );
+      schedule = r.rows[0];
+    } catch (err) {
+      // Same translation as create: the validity trigger / composite
+      // FK reject a resource the offering isn't offered on (or an
+      // inactive one).
+      if (err.code === '23503' || err.code === '23514' || err.code === '23P01') {
+        return res.status(409).json({ error: err.message });
+      }
+      throw err;
+    }
+
+    const resourceChanged = nextResource !== current.resource_id;
+    // "Maybe changed" — the per-instance time_differs check below
+    // decides whether a given instance actually moves ('18:00' vs the
+    // stored '18:00:00' is not a move).
+    const timingPatched =
+      patch.day_of_week !== undefined || patch.start_time !== undefined;
+    // Only an end_date the admin actually changed cancels anything; a
+    // day_of_week change on its own may carry the last class a few
+    // days past an untouched end_date, and that class just moves.
+    const currentEndDate = current.end_date ? toIsoDate(current.end_date) : null;
+    const endDatePatched =
+      patch.end_date !== undefined &&
+      Boolean(nextEndDate) &&
+      nextEndDate !== currentEndDate;
+
+    const report = { updated: [], kept_booked: [], skipped_conflict: [], cancelled: [] };
+
+    if (resourceChanged || timingPatched || endDatePatched) {
+      // Future, live instances only. FOR UPDATE OF ci serializes
+      // against the class-booking path (which locks the instance row
+      // before taking a seat), so "nobody booked" can't go stale
+      // between this read and the move.
+      const instRes = await db.query(
+        `SELECT ci.id, ci.resource_id, ci.start_time, ci.end_time,
+                l.local_date::text                 AS local_date,
+                (l.local_date + $3::integer)::text AS new_date,
+                n.new_start,
+                n.new_start + (ci.end_time - ci.start_time) AS new_end,
+                n.new_start <> ci.start_time       AS time_differs,
+                n.new_start <= now()               AS new_start_passed,
+                EXISTS (
+                  SELECT 1 FROM class_bookings cb
+                   WHERE cb.tenant_id = ci.tenant_id
+                     AND cb.class_instance_id = ci.id
+                     AND cb.status <> 'cancelled'
+                ) AS booked
+           FROM class_instances ci
+          CROSS JOIN LATERAL (
+            SELECT (ci.start_time AT TIME ZONE $5)::date AS local_date
+          ) l
+          CROSS JOIN LATERAL (
+            SELECT ((l.local_date + $3::integer) + $4::time)::timestamp
+                     AT TIME ZONE $5 AS new_start
+          ) n
+          WHERE ci.tenant_id = $1
+            AND ci.class_schedule_id = $2
+            AND ci.cancelled_at IS NULL
+            AND ci.start_time > now()
+          ORDER BY ci.start_time
+            FOR UPDATE OF ci`,
+        [tenant.id, id, dayDelta, schedule.start_time, tenant.timezone],
+      );
+
+      for (const inst of instRes.rows) {
+        const moveTime = timingPatched && inst.time_differs;
+        // Only instances still on the schedule's old resource follow
+        // it; a per-instance resource override stays put.
+        const moveResource =
+          resourceChanged && inst.resource_id === current.resource_id;
+        const targetDate = moveTime ? inst.new_date : inst.local_date;
+
+        if (inst.booked) {
+          const pastNewEnd = endDatePatched && inst.local_date > nextEndDate;
+          if (moveTime || moveResource || pastNewEnd) {
+            report.kept_booked.push({
+              class_instance_id: inst.id,
+              date: inst.local_date,
+            });
+          }
+          continue;
+        }
+
+        if (endDatePatched && targetDate > nextEndDate) {
+          await cancelInstanceWithRoster({
+            db,
+            tenant,
+            userId: user.user_id,
+            id: inst.id,
+            reason: 'class schedule now ends earlier',
+          });
+          report.cancelled.push({
+            class_instance_id: inst.id,
+            date: inst.local_date,
+          });
+          continue;
+        }
+
+        if (!moveTime && !moveResource) continue;
+
+        // e.g. today is Wednesday and this week's Thursday class would
+        // move to Monday. Never move a class into the past.
+        if (moveTime && inst.new_start_passed) {
+          report.skipped_conflict.push({
+            class_instance_id: inst.id,
+            date: inst.local_date,
+            reason: 'new_time_already_passed',
+          });
+          continue;
+        }
+
+        const newStart = moveTime ? inst.new_start : inst.start_time;
+        const newEnd = moveTime ? inst.new_end : inst.end_time;
+
+        // Per-instance SAVEPOINT, same reason as the generator: one
+        // conflict must not abort the transaction for the rest.
+        await db.query('SAVEPOINT move_one');
+        try {
+          await db.query(
+            `UPDATE class_instances
+                SET start_time = $3, end_time = $4, resource_id = $5
+              WHERE tenant_id = $1 AND id = $2`,
+            [
+              tenant.id,
+              inst.id,
+              newStart,
+              newEnd,
+              moveResource ? nextResource : inst.resource_id,
+            ],
+          );
+          await db.query('RELEASE SAVEPOINT move_one');
+          report.updated.push({
+            class_instance_id: inst.id,
+            date: inst.local_date,
+            new_date: targetDate,
+            start_time: newStart,
+          });
+        } catch (err) {
+          await db.query('ROLLBACK TO SAVEPOINT move_one');
+          // 23P01: another class or a rental booking already holds the
+          // resource at the new time (GiST exclusion / cross-table
+          // overlap trigger). 23505: a cancelled instance of this same
+          // schedule already sits on the new start time.
+          if (err.code === '23P01' || err.code === '23505') {
+            report.skipped_conflict.push({
+              class_instance_id: inst.id,
+              date: inst.local_date,
+              reason: 'resource_busy',
+            });
+            continue;
+          }
+          throw err;
+        }
+      }
+    }
+
+    res.json({ class_schedule: schedule, ...report });
   } catch (err) {
     next(err);
   }
